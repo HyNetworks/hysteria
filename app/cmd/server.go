@@ -93,6 +93,147 @@ type serverConfig struct {
 	Outbounds             []serverConfigOutboundEntry `mapstructure:"outbounds"`
 	TrafficStats          serverConfigTrafficStats    `mapstructure:"trafficStats"`
 	Masquerade            serverConfigMasquerade      `mapstructure:"masquerade"`
+	PPP                   pppServerConfig             `mapstructure:"ppp"`
+}
+
+type pppServerConfig struct {
+	Enabled  bool          `mapstructure:"enabled"`
+	Mode     string        `mapstructure:"mode"` // "local" (default) or "l2tp"
+	PPPDPath string        `mapstructure:"pppdPath"`
+	PPPDArgs []string      `mapstructure:"pppdArgs"`
+	Sudo     bool          `mapstructure:"sudo"`
+	IPv4Pool string        `mapstructure:"ipv4Pool"`
+	DNS      []string      `mapstructure:"dns"`
+	MTU      uint32        `mapstructure:"mtu"`
+	L2TP     pppL2TPConfig `mapstructure:"l2tp"`
+}
+
+// pppL2TPConfig is the LAC: the server relays each subscriber's PPP frames over
+// L2TP to an LNS and terminates no PPP of its own.
+//
+// Security model of this mode. The leg from the client to this server is
+// Hysteria2 and is encrypted. The leg from this server to the LNS is L2TP and
+// is not (RFC 2661 s9.2):
+//
+//   - An observer of the path to the LNS sees every PPP frame, which includes a
+//     PAP password, each CHAP exchange and all user data, and sees the identity
+//     of each subscriber (sent as the Calling Number) and the host name of the
+//     LAC.
+//   - The secret of an LNS authenticates the two ends to each other when a
+//     tunnel is set up, and does nothing after that (RFC 2661 s9.1). It
+//     encrypts nothing. It must be long and random, because the exchange that
+//     uses it can be attacked off-line.
+//   - This server does not protect the path. That is the work of the operating
+//     system: IPsec in transport mode for the UDP traffic to the LNS (RFC
+//     3193), or a VPN interface together with a route or a firewall rule that
+//     keeps that traffic on it.
+//   - When the links of one Multilink bundle go through several servers, each
+//     server has its own path to the LNS and each path needs that protection.
+//
+// The server writes the first of these facts to its log at each start, and for
+// each LNS whether a secret is set.
+//
+// HelloInterval is in seconds, and zero sends no HELLO. A group with failover
+// should set it: without HELLO the LAC does not notice an LNS that dies under
+// established sessions, and each of them stays until the LCP echo of its own
+// client ends it. A HELLO that is not acknowledged is retransmitted five times
+// on every LNS, with or without failover. An LNS that acknowledges nothing
+// through that schedule, which takes 35 seconds, loses its tunnel and the
+// sessions in it. That is the latest time: a tunnel on which nothing arrives
+// for three HELLO intervals is closed when they end, which can be earlier.
+type pppL2TPConfig struct {
+	Hostname      string                        `mapstructure:"hostname"`
+	HelloInterval int                           `mapstructure:"helloInterval"`
+	Groups        map[string]pppL2TPGroupConfig `mapstructure:"groups"`
+	Routes        []pppRouteConfig              `mapstructure:"routes"`
+}
+
+// pppL2TPGroupConfig is a set of LNSes that serve the same subscribers.
+//
+// The subscriber's Hysteria2 identity selects one LNS of the group, the same
+// one each time, so that every link of one subscriber reaches the LNS that can
+// bundle them. The selection depends on the lns list as it is written: every
+// LAC that serves the group must have the same entries in the same order, with
+// the same address text and the same weights. The server logs a fingerprint of
+// the list at start-up for comparison between LACs.
+//
+// With auth.type password every client has the same identity. One LNS of the
+// group then carries every session, and the others are used only as fallbacks
+// when Failover is on. The userpass, http and command authenticators give each
+// subscriber an identity of its own and so distribute the load.
+//
+// Failover is off unless it is set. With it off, a session whose LNS cannot be
+// reached fails and the client redials to the same LNS. With it on:
+//
+//   - A session whose preferred LNS cannot be reached is placed on the next LNS
+//     of the group. The order of the fallbacks is fixed by the identity and the
+//     list, so every LAC chooses the same one.
+//   - The control messages that a subscriber waits for (SCCRQ, SCCCN, ICRQ
+//     and ICCN) are retransmitted two times to an LNS of the group, so an LNS
+//     that does not answer is given up after 7 seconds, or after 14 seconds
+//     when a tunnel to it was up: 7 for the call on that tunnel and 7 for a
+//     new tunnel. A HELLO and a CDN are retransmitted five times on every LNS:
+//     their schedule takes 35 seconds, and failover does not shorten it to 7.
+//     An LNS that acknowledges no HELLO under established sessions loses its
+//     tunnel at the end of that schedule at the latest; a tunnel on which
+//     nothing arrives for three HELLO intervals is closed when they end, which
+//     can be earlier. An LNS that is in no group where failover has an effect
+//     gets the full schedule for every message.
+//   - An LNS whose new tunnel could not be set up is passed over for 60
+//     seconds without a packet sent to it. After that time the next session
+//     tests it again. When every LNS of the group is passed over in this way,
+//     the session makes one attempt on the first of them all the same.
+//   - A session that is up is never moved. One that was placed on a fallback
+//     stays there until it ends for a reason of its own.
+//   - Inside one LAC a new session follows the other sessions of its identity,
+//     so that the links of one Multilink bundle stay together. A session
+//     counts on an LNS from the start of its attempt there: a new session
+//     first tries the LNS that has most sessions of its identity, up or in
+//     set-up, and goes to the preferred LNS when its identity has none on
+//     this LAC. With auth.type password every subscriber shares one identity,
+//     so all of them follow the first attempt.
+//   - An LNS that answers and refuses the call is not a reason to use a
+//     fallback: its result code goes to the client.
+//   - The client is told that no LNS could be reached and on how many an
+//     attempt was made, and no address. The server log has each LNS and its
+//     error.
+//
+// Failover needs a group with two different LNSes or more. On a group with one
+// LNS it has no effect, and the server says so at start-up.
+//
+// A group whose subscribers run Multilink PPP over several LACs should keep
+// Failover off. Each LAC knows only its own sessions and decides independently
+// that an LNS cannot be reached, so over several LACs the links of one bundle
+// can end on different LNSes after a recovery, and then a link cannot join
+// until the bundle is restarted. Enable it for a group only when every LAC
+// that serves the group runs a version that has it.
+type pppL2TPGroupConfig struct {
+	LNS      []pppLNSConfig `mapstructure:"lns"`
+	Failover bool           `mapstructure:"failover"`
+}
+
+// pppLNSConfig is one LNS of a group. Address is host:port. Secret enables
+// tunnel authentication when it is not empty. Weight is the share of the
+// group's subscribers that prefer this LNS, and a value of zero or less counts
+// as one. Two entries with the same address and secret are one LNS whose
+// weights add up.
+type pppLNSConfig struct {
+	Address string `mapstructure:"address"`
+	Secret  string `mapstructure:"secret"`
+	Weight  int    `mapstructure:"weight"`
+}
+
+// pppRouteConfig maps a subscriber's Hysteria2 authentication identity to an LNS
+// group. The LAC never runs PPP authentication, so the identity a client used to
+// reach this server is what selects their LNS -- there is no PPP username to
+// take a realm from.
+//
+//	id: "alice"        exact identity
+//	id: "*@ispa.net"   any identity with that suffix
+//	id: "*"            everything
+type pppRouteConfig struct {
+	ID    string `mapstructure:"id"`
+	Group string `mapstructure:"group"`
 }
 
 type serverConfigRealm struct {
@@ -1696,6 +1837,7 @@ func (c *serverConfig) Config() (*server.Config, error) {
 		c.fillEventLogger,
 		c.fillTrafficLogger,
 		c.fillMasqHandler,
+		c.fillPPPConfig,
 	}
 	for _, f := range fillers {
 		if err := f(hyConfig); err != nil {

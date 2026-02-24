@@ -101,9 +101,16 @@ var logFormatMap = map[string]zapcore.EncoderConfig{
 	},
 }
 
+// Exits before runClient gets a chance to guard them itself. Unreachable on the
+// command line the OpenWrt handler generates -- it passes only "client -c <file>"
+// -- but pppd re-splits that pty string through a second shell, so a future
+// option carrying a stray token would land here, and here exits fast enough to
+// spawn pppd as quickly as the two can be forked. holdPPPRestart is package
+// level and reads only the environment, so it works before logger exists.
 func Execute() {
 	err := rootCmd.Execute()
 	if err != nil {
+		holdPPPRestart()
 		os.Exit(1)
 	}
 }
@@ -136,15 +143,26 @@ func initConfig() {
 	}
 }
 
+// Same reasoning as Execute: these run from cobra.OnInitialize, before any
+// command body, and exit without a logger. Reachable only through
+// HYSTERIA_LOG_LEVEL or HYSTERIA_LOG_FORMAT, which the handler does not set.
+//
+// The logger is built with the fatal hook of the server route pin, which is
+// routeFatalOption. Every command shares this logger and only the client command
+// installs a pin; where there is no pin to give back the hook does nothing. The
+// hook is on the one logger of the process, so no logger.Fatal ends the process
+// with a pin still in the table.
 func initLogger() {
 	level, ok := logLevelMap[strings.ToLower(logLevel)]
 	if !ok {
 		fmt.Printf("unsupported log level: %s\n", logLevel)
+		holdPPPRestart()
 		os.Exit(1)
 	}
 	enc, ok := logFormatMap[strings.ToLower(logFormat)]
 	if !ok {
 		fmt.Printf("unsupported log format: %s\n", logFormat)
+		holdPPPRestart()
 		os.Exit(1)
 	}
 	c := zap.Config{
@@ -157,9 +175,10 @@ func initLogger() {
 		ErrorOutputPaths:  []string{"stderr"},
 	}
 	var err error
-	logger, err = c.Build()
+	logger, err = c.Build(routeFatalOption())
 	if err != nil {
 		fmt.Printf("failed to initialize logger: %s\n", err)
+		holdPPPRestart()
 		os.Exit(1)
 	}
 }

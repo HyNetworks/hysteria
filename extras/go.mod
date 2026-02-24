@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/apernet/hysteria/core/v2 v2.0.0-00010101000000-000000000000
 	github.com/apernet/quic-go v0.67.1-0.20261224231705-6f76cf5b5d74
+	github.com/creack/pty v1.1.24
 	github.com/database64128/tfo-go/v2 v2.3.3
 	github.com/expr-lang/expr v1.17.8
 	github.com/hashicorp/golang-lru/v2 v2.0.7
@@ -13,6 +14,7 @@ require (
 	github.com/pion/stun/v3 v3.1.6
 	github.com/stretchr/testify v1.12.1
 	github.com/txthinking/socks5 v0.0.0-20230325130024-4230056ae301
+	go.uber.org/zap v1.28.0
 	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.64.0
 	google.golang.org/protobuf v1.36.11
@@ -37,6 +39,7 @@ require (
 	github.com/stretchr/objx v0.5.3 // indirect
 	github.com/txthinking/runnergroup v0.0.0-20210608031112-152c7c4432bf // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
+	go.uber.org/multierr v1.10.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/exp v0.0.0-20250711185948-6ae5c78190dc // indirect
 	golang.org/x/sync v0.25.0 // indirect

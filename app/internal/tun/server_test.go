@@ -185,6 +185,14 @@ func (c failingHyClient) UDP() (client.HyUDPConn, error) {
 	return nil, c.err
 }
 
+func (c failingHyClient) PPP(dataStreams, maxFrameSize int) (*client.PPPConn, error) {
+	return nil, c.err
+}
+
+func (c failingHyClient) RemoteAddr() net.Addr {
+	return nil
+}
+
 func (c failingHyClient) Close() error {
 	return nil
 }
@@ -204,6 +212,14 @@ func (c scriptedHyClient) TCP(addr string) (net.Conn, error) {
 
 func (c scriptedHyClient) UDP() (client.HyUDPConn, error) {
 	return c.udp, nil
+}
+
+func (c scriptedHyClient) PPP(dataStreams, maxFrameSize int) (*client.PPPConn, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (c scriptedHyClient) RemoteAddr() net.Addr {
+	return nil
 }
 
 func (c scriptedHyClient) Close() error {
