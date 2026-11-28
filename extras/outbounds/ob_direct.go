@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
-	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -46,10 +45,6 @@ type directOutbound struct {
 	DeviceName string
 	BindIP4    net.IP
 	BindIP6    net.IP
-
-	// LookupIPFunc overrides the built-in DNS resolver used by resolve.
-	// When nil, net.LookupIP is used.
-	LookupIPFunc func(host string) ([]net.IP, error)
 }
 
 type DirectOutboundOptions struct {
@@ -189,11 +184,7 @@ func NewDirectOutboundBindToDevice(mode DirectOutboundMode, deviceName string) (
 // resolve is our built-in DNS resolver for handling the case when
 // AddrEx.ResolveInfo is nil.
 func (d *directOutbound) resolve(reqAddr *AddrEx) {
-	lookupIP := net.LookupIP
-	if d.LookupIPFunc != nil {
-		lookupIP = d.LookupIPFunc
-	}
-	ips, err := lookupIP(reqAddr.Host)
+	ips, err := net.LookupIP(reqAddr.Host)
 	if err != nil {
 		reqAddr.ResolveInfo = &ResolveInfo{Err: err}
 		return
@@ -308,8 +299,6 @@ type directOutboundUDPConn struct {
 	// The last address converted in each direction, as it rarely changes between packets
 	lastRead  atomic.Pointer[directOutboundUDPRead]
 	lastWrite atomic.Pointer[directOutboundUDPWrite]
-	// Serializes the slow path so concurrent first packets of a flow resolve once.
-	writeMu sync.Mutex
 }
 
 type directOutboundUDPRead struct {
@@ -344,53 +333,42 @@ func (u *directOutboundUDPConn) ReadFrom(b []byte) (int, *AddrEx, error) {
 }
 
 func (u *directOutboundUDPConn) WriteTo(b []byte, addr *AddrEx) (int, error) {
-	// Resolve hostnames once per session and reuse the address for every packet
-	// of the flow. Otherwise a rotating DNS answer can spread a single QUIC
-	// flow across several server IPs. A caller-provided ResolveInfo is honored
-	// as-is and never overwritten by the cache.
-	if addr.ResolveInfo == nil {
-		last := u.lastWrite.Load()
-		if last != nil && last.Host == addr.Host && last.Port == addr.Port {
-			return u.UDPConn.WriteToUDPAddrPort(b, last.AddrPort)
+	if addr.ResolveInfo != nil {
+		// Already resolved by the caller, use as is
+		ip, err := u.selectIP(addr.ResolveInfo)
+		if err != nil {
+			return 0, err
 		}
-		u.writeMu.Lock()
-		last = u.lastWrite.Load()
-		if last == nil || last.Host != addr.Host || last.Port != addr.Port {
-			if !tryParseIP(addr) {
-				u.directOutbound.resolve(addr)
-			}
-			u.cacheWriteAddr(addr)
-			last = u.lastWrite.Load()
+		return u.UDPConn.WriteToUDPAddrPort(b, netip.AddrPortFrom(ipToNetipAddr(ip), addr.Port))
+	}
+	// Resolve once and stick to the result, so that the packets of a flow
+	// are never spread across the IPs of a host name
+	last := u.lastWrite.Load()
+	if last == nil || last.Host != addr.Host || last.Port != addr.Port {
+		if !tryParseIP(addr) {
+			u.directOutbound.resolve(addr)
 		}
-		u.writeMu.Unlock()
-		if last != nil && last.Host == addr.Host && last.Port == addr.Port {
-			return u.UDPConn.WriteToUDPAddrPort(b, last.AddrPort)
+		var err error
+		if last, err = u.cacheWrite(addr); err != nil {
+			return 0, err
 		}
 	}
-	ip, err := u.selectIP(addr.ResolveInfo)
-	if err != nil {
-		return 0, err
-	}
-	return u.UDPConn.WriteToUDPAddrPort(b, netip.AddrPortFrom(ipToNetipAddr(ip), addr.Port))
+	return u.UDPConn.WriteToUDPAddrPort(b, last.AddrPort)
 }
 
-// cacheWriteAddr seeds the per-session write cache from a ResolveInfo that a
-// resolver stage already produced when the UDP session was created. Without
-// it, the first packet would be re-resolved with the built-in resolver and the
-// configured resolver's answer would be discarded.
-func (u *directOutboundUDPConn) cacheWriteAddr(addr *AddrEx) {
-	if addr.ResolveInfo == nil {
-		return
-	}
+// cacheWrite remembers the IP selected from addr.ResolveInfo as the write target of addr.
+func (u *directOutboundUDPConn) cacheWrite(addr *AddrEx) (*directOutboundUDPWrite, error) {
 	ip, err := u.selectIP(addr.ResolveInfo)
 	if err != nil {
-		return
+		return nil, err
 	}
-	u.lastWrite.Store(&directOutboundUDPWrite{
+	last := &directOutboundUDPWrite{
 		Host:     addr.Host,
 		Port:     addr.Port,
 		AddrPort: netip.AddrPortFrom(ipToNetipAddr(ip), addr.Port),
-	})
+	}
+	u.lastWrite.Store(last)
+	return last, nil
 }
 
 // selectIP picks the resolved IP to send to, based on the socket's address family and the outbound mode.
@@ -486,7 +464,10 @@ func (d *directOutbound) UDP(reqAddr *AddrEx) (UDPConn, error) {
 			UDPConn:        c,
 			State:          udpConnStateDualStack,
 		}
-		conn.cacheWriteAddr(reqAddr)
+		if reqAddr.ResolveInfo != nil {
+			// Keep the answer of the resolver in the pipeline for the packets that follow
+			_, _ = conn.cacheWrite(reqAddr)
+		}
 		return conn, nil
 	} else {
 		// Bind address specified,
@@ -570,7 +551,8 @@ func (d *directOutbound) UDP(reqAddr *AddrEx) (UDPConn, error) {
 			UDPConn:        c,
 			State:          state,
 		}
-		conn.cacheWriteAddr(reqAddr)
+		// Keep the address this socket was created for
+		_, _ = conn.cacheWrite(reqAddr)
 		return conn, nil
 	}
 }
