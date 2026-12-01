@@ -302,6 +302,24 @@ func TestParseAddrPorts(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestParseServerAddrString(t *testing.T) {
+	tests := []struct {
+		in, host, port, hostPort string
+	}{
+		{"example.com", "example.com", "443", "example.com:443"},
+		{"example.com:8443", "example.com", "8443", "example.com:8443"},
+		{"2001:db8::1", "2001:db8::1", "443", "[2001:db8::1]:443"},
+		{"[2001:db8::1]", "2001:db8::1", "443", "[2001:db8::1]:443"},
+		{"[2001:db8::1]:8443", "2001:db8::1", "8443", "[2001:db8::1]:8443"},
+	}
+	for _, tt := range tests {
+		host, port, hostPort := parseServerAddrString(tt.in)
+		assert.Equal(t, tt.host, host, tt.in)
+		assert.Equal(t, tt.port, port, tt.in)
+		assert.Equal(t, tt.hostPort, hostPort, tt.in)
+	}
+}
+
 func TestClientFillCongestionConfig(t *testing.T) {
 	t.Run("defaults to bbr standard", func(t *testing.T) {
 		hyConfig := &client.Config{}

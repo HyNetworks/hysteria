@@ -1249,6 +1249,9 @@ func newTUNServer(config tunConfig, c client.Client) (*tun.Server, error) {
 func parseServerAddrString(addrStr string) (host, port, hostPort string) {
 	h, p, err := net.SplitHostPort(addrStr)
 	if err != nil {
+		if strings.HasPrefix(addrStr, "[") && strings.HasSuffix(addrStr, "]") {
+			addrStr = addrStr[1 : len(addrStr)-1]
+		}
 		return addrStr, "443", net.JoinHostPort(addrStr, "443")
 	}
 	return h, p, addrStr
