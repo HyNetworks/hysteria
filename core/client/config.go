@@ -16,6 +16,8 @@ const (
 	defaultConnReceiveWindow   = defaultStreamReceiveWindow * 5 / 2 // 20MB
 	defaultMaxIdleTimeout      = 30 * time.Second
 	defaultKeepAlivePeriod     = 10 * time.Second
+	minInitialPacketSize       = 1200
+	maxInitialPacketSize       = 1452
 )
 
 type Config struct {
@@ -73,6 +75,14 @@ func (c *Config) verifyAndFill() error {
 	} else if c.QUICConfig.KeepAlivePeriod < 2*time.Second || c.QUICConfig.KeepAlivePeriod > 60*time.Second {
 		return errors.ConfigError{Field: "QUICConfig.KeepAlivePeriod", Reason: "must be between 2s and 60s"}
 	}
+	if c.QUICConfig.InitialPacketSize != 0 {
+		if c.QUICConfig.InitialPacketSize < minInitialPacketSize || c.QUICConfig.InitialPacketSize > maxInitialPacketSize {
+			return errors.ConfigError{Field: "QUICConfig.InitialPacketSize", Reason: "must be between 1200 and 1452"}
+		}
+		if !c.QUICConfig.DisableChromeParrot {
+			return errors.ConfigError{Field: "QUICConfig.InitialPacketSize", Reason: "cannot be set while Chrome parroting is enabled (set DisableChromeParrot to true)"}
+		}
+	}
 	c.QUICConfig.DisablePathMTUDiscovery = c.QUICConfig.DisablePathMTUDiscovery || pmtud.DisablePathMTUDiscovery
 	var err error
 	c.CongestionConfig.Type, err = congestion.NormalizeType(c.CongestionConfig.Type)
@@ -118,7 +128,8 @@ type QUICConfig struct {
 	MaxConnectionReceiveWindow     uint64
 	MaxIdleTimeout                 time.Duration
 	KeepAlivePeriod                time.Duration
-	DisablePathMTUDiscovery        bool // The server may still override this to true on unsupported platforms.
+	InitialPacketSize              uint16 // 0 = auto (1280 with fallback to 1200 on EMSGSIZE, or 1250 when Chrome parroting is enabled); explicit 1200..1452 requires DisableChromeParrot.
+	DisablePathMTUDiscovery        bool   // The server may still override this to true on unsupported platforms.
 	DisableGSO                     bool
 	DisableChromeParrot            bool // Chrome QUIC fingerprint parroting is on by default.
 }

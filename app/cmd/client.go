@@ -168,6 +168,7 @@ type clientConfigQUIC struct {
 	MaxConnectionReceiveWindow  uint64                   `mapstructure:"maxConnReceiveWindow"`
 	MaxIdleTimeout              time.Duration            `mapstructure:"maxIdleTimeout"`
 	KeepAlivePeriod             time.Duration            `mapstructure:"keepAlivePeriod"`
+	InitialPacketSize           uint16                   `mapstructure:"initialPacketSize"`
 	DisablePathMTUDiscovery     bool                     `mapstructure:"disablePathMTUDiscovery"`
 	DisableChromeParrot         bool                     `mapstructure:"disableChromeParrot"`
 	Sockopts                    clientConfigQUICSockopts `mapstructure:"sockopts"`
@@ -465,6 +466,7 @@ func (c *clientConfig) fillQUICConfig(hyConfig *client.Config) error {
 		MaxConnectionReceiveWindow:     c.QUIC.MaxConnectionReceiveWindow,
 		MaxIdleTimeout:                 c.QUIC.MaxIdleTimeout,
 		KeepAlivePeriod:                c.QUIC.KeepAlivePeriod,
+		InitialPacketSize:              c.QUIC.InitialPacketSize,
 		DisablePathMTUDiscovery:        c.QUIC.DisablePathMTUDiscovery,
 		DisableChromeParrot:            c.QUIC.DisableChromeParrot,
 		// Mimic rewrites packets after they leave the socket, which corrupts
