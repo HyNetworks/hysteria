@@ -290,6 +290,41 @@ func TestSingleUseConnFactory(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestParseServerAddrString(t *testing.T) {
+	tests := []struct {
+		addr, host, port, hostPort string
+	}{
+		{"example.com", "example.com", "443", "example.com:443"},
+		{"example.com:8443", "example.com", "8443", "example.com:8443"},
+		{"192.0.2.1", "192.0.2.1", "443", "192.0.2.1:443"},
+		{"2001:db8::1", "2001:db8::1", "443", "[2001:db8::1]:443"},
+		{"[2001:db8::1]", "2001:db8::1", "443", "[2001:db8::1]:443"},
+		{"[2001:db8::1]:8443", "2001:db8::1", "8443", "[2001:db8::1]:8443"},
+		{"[2001:db8::1]:1000-2000", "2001:db8::1", "1000-2000", "[2001:db8::1]:1000-2000"},
+	}
+	for _, test := range tests {
+		t.Run(test.addr, func(t *testing.T) {
+			host, port, hostPort := parseServerAddrString(test.addr)
+			assert.Equal(t, test.host, host)
+			assert.Equal(t, test.port, port)
+			assert.Equal(t, test.hostPort, hostPort)
+		})
+	}
+}
+
+// TestClientConfigIPv6URIDefaultPort checks that an IPv6 server in a URI
+// (which must be in brackets) gets the default port 443.
+func TestClientConfigIPv6URIDefaultPort(t *testing.T) {
+	c := &clientConfig{Server: "hysteria2://pw@[2001:db8::1]/"}
+	hyConfig, err := c.Config()
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	assert.Equal(t, &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 443}, hyConfig.ServerAddr)
+	assert.Equal(t, "2001:db8::1", hyConfig.TLSConfig.ServerName)
+}
+
 func TestParseAddrPorts(t *testing.T) {
 	addrs, err := parseAddrPorts([]string{"198.51.100.20:4433", "[2001:db8::1]:4433"})
 	assert.NoError(t, err)

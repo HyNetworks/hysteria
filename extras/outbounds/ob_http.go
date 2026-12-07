@@ -58,9 +58,9 @@ func NewHTTPOutbound(proxyURL string, insecure bool) (PluggableOutbound, error) 
 	addr := u.Host
 	if u.Port() == "" {
 		if u.Scheme == "http" {
-			addr = net.JoinHostPort(u.Host, "80")
+			addr = net.JoinHostPort(u.Hostname(), "80")
 		} else {
-			addr = net.JoinHostPort(u.Host, "443")
+			addr = net.JoinHostPort(u.Hostname(), "443")
 		}
 	}
 	var basicAuth string
