@@ -32,14 +32,16 @@ func (s *MasqTCPServer) ListenAndServeHTTP(addr string) error {
 			}
 			return
 		}
-		s.serveHTTP(w, r)
+		s.Handler.ServeHTTP(newAltSvcHijackResponseWriter(w, s.QUICPort), r)
 	}))
 }
 
 func (s *MasqTCPServer) ListenAndServeHTTPS(addr string) error {
 	server := &http.Server{
-		Addr:      addr,
-		Handler:   http.HandlerFunc(s.serveHTTP),
+		Addr: addr,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.Handler.ServeHTTP(newAltSvcHijackResponseWriter(w, s.QUICPort), r)
+		}),
 		TLSConfig: s.TLSConfig,
 	}
 	listener, err := correctnet.Listen("tcp", addr)
@@ -48,16 +50,6 @@ func (s *MasqTCPServer) ListenAndServeHTTPS(addr string) error {
 	}
 	defer listener.Close()
 	return server.ServeTLS(listener, "", "")
-}
-
-func (s *MasqTCPServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	w = newAltSvcHijackResponseWriter(w, s.QUICPort)
-	// We are not a forward proxy, so don't let the handler answer CONNECT.
-	if r.Method == http.MethodConnect {
-		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
-		return
-	}
-	s.Handler.ServeHTTP(w, r)
 }
 
 var _ http.ResponseWriter = (*altSvcHijackResponseWriter)(nil)
