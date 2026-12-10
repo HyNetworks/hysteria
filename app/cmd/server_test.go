@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"testing"
 	"time"
@@ -275,6 +277,27 @@ func TestServerFillCongestionConfig(t *testing.T) {
 		}).fillCongestionConfig(&server.Config{})
 		assert.EqualError(t, err, `invalid config: congestion.bbrProfile: unsupported BBR profile "turbo"`)
 	})
+}
+
+func TestRejectConnect(t *testing.T) {
+	h := rejectConnect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("hello"))
+	}))
+	tests := []struct {
+		method, target string
+		status         int
+	}{
+		{http.MethodGet, "/", http.StatusOK},
+		{http.MethodPost, "/", http.StatusOK},
+		{http.MethodConnect, "example.org:443", http.StatusMethodNotAllowed},
+	}
+	for _, test := range tests {
+		t.Run(test.method, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(test.method, test.target, nil))
+			assert.Equal(t, test.status, w.Code)
+		})
+	}
 }
 
 func TestResolveServerListenAddr(t *testing.T) {
