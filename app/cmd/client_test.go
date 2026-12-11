@@ -71,6 +71,7 @@ func TestClientConfig(t *testing.T) {
 			MaxConnectionReceiveWindow:  1145144,
 			MaxIdleTimeout:              10 * time.Second,
 			KeepAlivePeriod:             4 * time.Second,
+			InitialPacketSize:           1350,
 			DisablePathMTUDiscovery:     true,
 			DisableChromeParrot:         true,
 			Sockopts: clientConfigQUICSockopts{
@@ -417,6 +418,19 @@ func TestClientTransportUDPHopIntervalConfig(t *testing.T) {
 		}).hopIntervalConfig()
 		assert.EqualError(t, err, "minHopInterval and maxHopInterval must both be set")
 	})
+}
+
+func TestClientFillQUICConfig(t *testing.T) {
+	hyConfig := &client.Config{}
+	err := (&clientConfig{
+		QUIC: clientConfigQUIC{
+			InitialPacketSize:   1232,
+			DisableChromeParrot: true,
+		},
+	}).fillQUICConfig(hyConfig)
+	assert.NoError(t, err)
+	assert.Equal(t, uint16(1232), hyConfig.QUICConfig.InitialPacketSize)
+	assert.True(t, hyConfig.QUICConfig.DisableChromeParrot)
 }
 
 func stringRef(s string) *string {

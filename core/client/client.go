@@ -87,6 +87,7 @@ func (c *clientImpl) connect() (*HandshakeInfo, error) {
 		MaxConnectionReceiveWindow:     c.config.QUICConfig.MaxConnectionReceiveWindow,
 		MaxIdleTimeout:                 c.config.QUICConfig.MaxIdleTimeout,
 		KeepAlivePeriod:                c.config.QUICConfig.KeepAlivePeriod,
+		InitialPacketSize:              c.config.QUICConfig.InitialPacketSize,
 		DisablePathMTUDiscovery:        c.config.QUICConfig.DisablePathMTUDiscovery,
 		EnableDatagrams:                true,
 		MaxDatagramFrameSize:           protocol.MaxDatagramFrameSize,
@@ -94,7 +95,8 @@ func (c *clientImpl) connect() (*HandshakeInfo, error) {
 		DisablePathManager:             true,
 		ChromeParrot:                   !c.config.QUICConfig.DisableChromeParrot,
 	}
-	tr := &quic.Transport{Conn: pktConn, DisableGSO: c.config.QUICConfig.DisableGSO}
+	handshakeConn, errTracker := wrapHandshakePacketConn(pktConn)
+	tr := &quic.Transport{Conn: handshakeConn, DisableGSO: c.config.QUICConfig.DisableGSO}
 	if !c.config.QUICConfig.DisableChromeParrot {
 		// Chrome uses a zero-length source connection ID. This has to be set on the
 		// Transport, since it fixes the length at which incoming packets' connection
@@ -136,8 +138,9 @@ func (c *clientImpl) connect() (*HandshakeInfo, error) {
 		}
 		_ = tr.Close()
 		_ = pktConn.Close()
-		return nil, coreErrs.ConnectError{Err: err}
+		return nil, coreErrs.ConnectError{Err: errTracker.wrapConnectError(err)}
 	}
+	errTracker.finish()
 	if resp.StatusCode != protocol.StatusAuthOK {
 		_ = conn.CloseWithError(closeErrCodeProtocolError, "")
 		_ = tr.Close()
