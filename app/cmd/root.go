@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"golang.org/x/term"
 )
 
 const (
@@ -23,6 +24,7 @@ const (
 
 	appLogLevelEnv           = "HYSTERIA_LOG_LEVEL"
 	appLogFormatEnv          = "HYSTERIA_LOG_FORMAT"
+	appLogColorEnv           = "HYSTERIA_LOG_COLOR"
 	appDisableUpdateCheckEnv = "HYSTERIA_DISABLE_UPDATE_CHECK"
 	appACMEDirEnv            = "HYSTERIA_ACME_DIR"
 )
@@ -61,6 +63,7 @@ var (
 	cfgFile            string
 	logLevel           string
 	logFormat          string
+	logColor           string
 	disableUpdateCheck bool
 )
 
@@ -119,6 +122,7 @@ func initFlags() {
 	rootCmd.PersistentFlags().StringVarP(&cfgFile, "config", "c", "", "config file")
 	rootCmd.PersistentFlags().StringVarP(&logLevel, "log-level", "l", envOrDefaultString(appLogLevelEnv, "info"), "log level")
 	rootCmd.PersistentFlags().StringVarP(&logFormat, "log-format", "f", envOrDefaultString(appLogFormatEnv, "console"), "log format")
+	rootCmd.PersistentFlags().StringVar(&logColor, "log-color", envOrDefaultString(appLogColorEnv, "auto"), "log color mode (auto, always, never)")
 	rootCmd.PersistentFlags().BoolVar(&disableUpdateCheck, "disable-update-check", envOrDefaultBool(appDisableUpdateCheckEnv, false), "disable update check")
 }
 
@@ -136,27 +140,59 @@ func initConfig() {
 	}
 }
 
-func initLogger() {
-	level, ok := logLevelMap[strings.ToLower(logLevel)]
+func buildLoggerConfig(levelStr, formatStr, colorStr string, isTTY bool, noColor, termEnv string) (zap.Config, error) {
+	level, ok := logLevelMap[strings.ToLower(levelStr)]
 	if !ok {
-		fmt.Printf("unsupported log level: %s\n", logLevel)
-		os.Exit(1)
+		return zap.Config{}, fmt.Errorf("unsupported log level: %s", levelStr)
 	}
-	enc, ok := logFormatMap[strings.ToLower(logFormat)]
+	format := strings.ToLower(formatStr)
+	enc, ok := logFormatMap[format]
 	if !ok {
-		fmt.Printf("unsupported log format: %s\n", logFormat)
-		os.Exit(1)
+		return zap.Config{}, fmt.Errorf("unsupported log format: %s", formatStr)
 	}
-	c := zap.Config{
+	colorMode := strings.ToLower(colorStr)
+	var useColor bool
+	switch colorMode {
+	case "auto":
+		useColor = isTTY && noColor == "" && strings.ToLower(termEnv) != "dumb"
+	case "always":
+		useColor = true
+	case "never":
+		useColor = false
+	default:
+		return zap.Config{}, fmt.Errorf("unsupported log color: %s", colorStr)
+	}
+	if format == "console" {
+		if useColor {
+			enc.EncodeLevel = zapcore.CapitalColorLevelEncoder
+		} else {
+			enc.EncodeLevel = zapcore.CapitalLevelEncoder
+		}
+	}
+	return zap.Config{
 		Level:             zap.NewAtomicLevelAt(level),
 		DisableCaller:     true,
 		DisableStacktrace: true,
-		Encoding:          strings.ToLower(logFormat),
+		Encoding:          format,
 		EncoderConfig:     enc,
 		OutputPaths:       []string{"stderr"},
 		ErrorOutputPaths:  []string{"stderr"},
+	}, nil
+}
+
+func initLogger() {
+	c, err := buildLoggerConfig(
+		logLevel,
+		logFormat,
+		logColor,
+		term.IsTerminal(int(os.Stderr.Fd())),
+		os.Getenv("NO_COLOR"),
+		os.Getenv("TERM"),
+	)
+	if err != nil {
+		fmt.Printf("%s\n", err)
+		os.Exit(1)
 	}
-	var err error
 	logger, err = c.Build()
 	if err != nil {
 		fmt.Printf("failed to initialize logger: %s\n", err)
