@@ -19,6 +19,8 @@ func TestStringToBps(t *testing.T) {
 		{"tbps", args{"800 tbps"}, 100_000_000_000_000, false},
 		{"mbps simp", args{"100m"}, 12_500_000, false},
 		{"gbps simp upper", args{"2G"}, 250_000_000, false},
+		{"kbps within range", args{"147573952589676412 kbps"}, 18_446_744_073_709_551_500, false},
+		{"kbps out of range", args{"147573952589676413 kbps"}, 0, true},
 		{"invalid 1", args{"damn"}, 0, true},
 		{"invalid 2", args{"6444"}, 0, true},
 		{"invalid 3", args{"5.4 mbps"}, 0, true},
