@@ -42,3 +42,24 @@ func TestStandardResolverRejectsCNAMECycle(t *testing.T) {
 		t.Fatalf("lookup4 followed CNAME cycle for %d queries", got)
 	}
 }
+
+func TestAddDefaultPort(t *testing.T) {
+	tests := []struct {
+		addr, want, wantTLS string
+	}{
+		{"1.1.1.1", "1.1.1.1:53", "1.1.1.1:853"},
+		{"1.1.1.1:5353", "1.1.1.1:5353", "1.1.1.1:5353"},
+		{"dns.example.com", "dns.example.com:53", "dns.example.com:853"},
+		{"2606:4700:4700::1111", "[2606:4700:4700::1111]:53", "[2606:4700:4700::1111]:853"},
+		{"[2606:4700:4700::1111]", "[2606:4700:4700::1111]:53", "[2606:4700:4700::1111]:853"},
+		{"[2606:4700:4700::1111]:5353", "[2606:4700:4700::1111]:5353", "[2606:4700:4700::1111]:5353"},
+	}
+	for _, test := range tests {
+		if got := addDefaultPort(test.addr); got != test.want {
+			t.Errorf("addDefaultPort(%q) = %q, want %q", test.addr, got, test.want)
+		}
+		if got := addDefaultPortTLS(test.addr); got != test.wantTLS {
+			t.Errorf("addDefaultPortTLS(%q) = %q, want %q", test.addr, got, test.wantTLS)
+		}
+	}
+}

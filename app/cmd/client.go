@@ -237,7 +237,6 @@ type tunConfig struct {
 		IPv6 string `mapstructure:"ipv6"`
 	} `mapstructure:"address"`
 	Route *struct {
-		Strict      bool     `mapstructure:"strict"`
 		IPv4        []string `mapstructure:"ipv4"`
 		IPv6        []string `mapstructure:"ipv6"`
 		IPv4Exclude []string `mapstructure:"ipv4Exclude"`
@@ -1202,7 +1201,6 @@ func newTUNServer(config tunConfig, c client.Client) (*tun.Server, error) {
 	}
 	if config.Route != nil {
 		server.AutoRoute = true
-		server.StrictRoute = config.Route.Strict
 
 		parsePrefixes := func(field string, ss []string) ([]netip.Prefix, error) {
 			var prefixes []netip.Prefix
@@ -1248,10 +1246,16 @@ func newTUNServer(config tunConfig, c client.Client) (*tun.Server, error) {
 
 // parseServerAddrString parses server address string.
 // Server address can be in either "host:port" or "host" format (in which case we assume port 443).
+// An IPv6 host without a port can be given with or without brackets
+// ("2001:db8::1" or "[2001:db8::1]"); a URI always has them.
 func parseServerAddrString(addrStr string) (host, port, hostPort string) {
 	h, p, err := net.SplitHostPort(addrStr)
 	if err != nil {
-		return addrStr, "443", net.JoinHostPort(addrStr, "443")
+		host = addrStr
+		if len(host) > 1 && host[0] == '[' && host[len(host)-1] == ']' {
+			host = host[1 : len(host)-1]
+		}
+		return host, "443", net.JoinHostPort(host, "443")
 	}
 	return h, p, addrStr
 }
