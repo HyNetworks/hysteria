@@ -55,6 +55,9 @@ const (
 	minRttExpiry = 10 * time.Second
 	// The minimum time the connection can spend in PROBE_RTT mode.
 	probeRttTime = 200 * time.Millisecond
+	// Coefficient to determine if a new RTT is sufficiently similar to min_rtt
+	// that we don't need to enter PROBE_RTT.
+	similarMinRttThreshold = 1.125
 	// If the bandwidth does not increase by the factor of |kStartupGrowthTarget|
 	// within |kRoundTripsWithoutGrowthBeforeExitingStartup| rounds, the connection
 	// will exit the STARTUP mode.
@@ -114,6 +117,7 @@ type profileConfig struct {
 	expireAckAggregationStartup         bool
 	enableOverestimateAvoidance         bool
 	reduceExtraAckedOnBandwidthIncrease bool
+	probeRttSkippedIfSimilarRtt         bool
 }
 
 func ParseProfile(profile string) (Profile, error) {
@@ -142,6 +146,7 @@ func configForProfile(profile Profile) profileConfig {
 			bytesLostMultiplier:                 1,
 			enableOverestimateAvoidance:         true,
 			reduceExtraAckedOnBandwidthIncrease: true,
+			probeRttSkippedIfSimilarRtt:         true,
 		}
 	case ProfileAggressive:
 		return profileConfig{
@@ -160,6 +165,7 @@ func configForProfile(profile Profile) profileConfig {
 			congestionWindowGainConstant: 2.0,
 			numStartupRtts:               roundTripsWithoutGrowthBeforeExitingStartup,
 			bytesLostMultiplier:          2,
+			probeRttSkippedIfSimilarRtt:  true,
 		}
 	}
 }
@@ -260,6 +266,15 @@ type bbrSender struct {
 	exitProbeRttAt monotime.Time
 	// Indicates whether a round-trip has passed since PROBE_RTT became active.
 	probeRttRoundPassed bool
+
+	// When true, an expired min_rtt is extended instead of entering PROBE_RTT
+	// if the connection has been app-limited and has measured an RTT within
+	// similarMinRttThreshold of min_rtt since min_rtt was last set.
+	probeRttSkippedIfSimilarRtt bool
+	// Whether the connection has been app-limited since min_rtt was last set.
+	appLimitedSinceLastProbeRtt bool
+	// The lowest RTT sampled since min_rtt was last set.
+	minRttSinceLastProbeRtt time.Duration
 
 	// Indicates whether the most recent bandwidth sample was marked as
 	// app-limited.
@@ -365,8 +380,9 @@ func newBbrSender(
 		bytesLostMultiplierWhileDetectingOvershooting:    2,
 		cwndToCalculateMinPacingRate:                     initialCongestionWindow,
 		maxCongestionWindowWithNetworkParametersAdjusted: initialMaxCongestionWindow,
-		maxDatagramSize: initialMaxDatagramSize,
-		debug:           debug,
+		maxDatagramSize:         initialMaxDatagramSize,
+		minRttSinceLastProbeRtt: infRTT,
+		debug:                   debug,
 	}
 	b.pacer = common.NewPacer(b.bandwidthForPacer)
 	b.applyProfile(profile)
@@ -395,6 +411,7 @@ func (b *bbrSender) applyProfile(profile Profile) {
 	b.bytesLostMultiplierWhileDetectingOvershooting = cfg.bytesLostMultiplier
 	b.enableAckAggregationDuringStartup = cfg.enableAckAggregationStartup
 	b.expireAckAggregationInStartup = cfg.expireAckAggregationStartup
+	b.probeRttSkippedIfSimilarRtt = cfg.probeRttSkippedIfSimilarRtt
 	if cfg.enableOverestimateAvoidance {
 		b.sampler.EnableOverestimateAvoidance()
 	}
@@ -707,14 +724,36 @@ func (b *bbrSender) probeRttCongestionWindow() congestion.ByteCount {
 }
 
 func (b *bbrSender) maybeUpdateMinRtt(now monotime.Time, sampleMinRtt time.Duration) bool {
+	b.minRttSinceLastProbeRtt = min(b.minRttSinceLastProbeRtt, sampleMinRtt)
+
 	// Do not expire min_rtt if none was ever available.
 	minRttExpired := b.minRtt != 0 && now.After(b.minRttTimestamp.Add(minRttExpiry))
 	if minRttExpired || sampleMinRtt < b.minRtt || b.minRtt == 0 {
-		b.minRtt = sampleMinRtt
+		if minRttExpired && b.shouldExtendMinRttExpiry() {
+			minRttExpired = false
+		} else {
+			b.minRtt = sampleMinRtt
+		}
 		b.minRttTimestamp = now
+		b.resetSinceLastProbeRtt()
 	}
 
 	return minRttExpired
+}
+
+// Returns true if an expired min_rtt can be kept: the connection has been
+// app-limited, so PROBE_RTT would hardly drain any queue, and an RTT within
+// similarMinRttThreshold of min_rtt has been measured since it was last set.
+func (b *bbrSender) shouldExtendMinRttExpiry() bool {
+	minRttIncreasedSinceLastProbe := float64(b.minRttSinceLastProbeRtt) >
+		float64(b.minRtt)*similarMinRttThreshold
+	return b.probeRttSkippedIfSimilarRtt && b.appLimitedSinceLastProbeRtt &&
+		!minRttIncreasedSinceLastProbe
+}
+
+func (b *bbrSender) resetSinceLastProbeRtt() {
+	b.minRttSinceLastProbeRtt = infRTT
+	b.appLimitedSinceLastProbeRtt = false
 }
 
 // Enters the STARTUP mode.
@@ -825,6 +864,7 @@ func (b *bbrSender) checkIfFullBandwidthReached(lastPacketSendState *sendTimeSta
 func (b *bbrSender) maybeAppLimited(bytesInFlight congestion.ByteCount) {
 	if bytesInFlight < b.getTargetCongestionWindow(1) {
 		b.sampler.OnAppLimited()
+		b.appLimitedSinceLastProbeRtt = true
 	}
 }
 
@@ -882,6 +922,7 @@ func (b *bbrSender) maybeEnterOrExitProbeRtt(now monotime.Time, isRoundStart, mi
 			}
 			if now.Sub(b.exitProbeRttAt) >= 0 && b.probeRttRoundPassed {
 				b.minRttTimestamp = now
+				b.resetSinceLastProbeRtt()
 				if b.debug {
 					b.debugPrint("MinRTT: %s", b.getMinRtt())
 				}
