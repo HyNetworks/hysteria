@@ -139,6 +139,7 @@ func (c *clientImpl) connect() (*HandshakeInfo, error) {
 		return nil, coreErrs.ConnectError{Err: err}
 	}
 	if resp.StatusCode != protocol.StatusAuthOK {
+		_ = resp.Body.Close()
 		_ = conn.CloseWithError(closeErrCodeProtocolError, "")
 		_ = tr.Close()
 		_ = pktConn.Close()
@@ -244,19 +245,16 @@ func (c *clientImpl) Close() error {
 	return nil
 }
 
-var nonPermanentErrors = []error{
-	quic.StreamLimitReachedError{},
-}
-
 // wrapIfConnectionClosed checks if the error returned by quic-go
-// is recoverable (listed in nonPermanentErrors) or permanent.
+// is recoverable (stream limit reached) or permanent.
 // Recoverable errors are returned as-is,
 // permanent ones are wrapped as ClosedError.
 func wrapIfConnectionClosed(err error) error {
-	for _, e := range nonPermanentErrors {
-		if errors.Is(err, e) {
-			return err
-		}
+	// quic-go returns *StreamLimitReachedError, which errors.Is
+	// does not match against a StreamLimitReachedError{} value.
+	var streamLimitErr *quic.StreamLimitReachedError
+	if errors.As(err, &streamLimitErr) || errors.Is(err, quic.StreamLimitReachedError{}) {
+		return err
 	}
 	return coreErrs.ClosedError{Err: err}
 }
@@ -313,6 +311,8 @@ func (c *tcpConn) SetWriteDeadline(t time.Time) error {
 
 type udpIOImpl struct {
 	Conn *quic.Conn
+
+	lastAddr string // Address of the last message received
 }
 
 func (io *udpIOImpl) ReceiveMessage() (*protocol.UDPMessage, error) {
@@ -322,11 +322,12 @@ func (io *udpIOImpl) ReceiveMessage() (*protocol.UDPMessage, error) {
 			// Connection error, this will stop the session manager
 			return nil, err
 		}
-		udpMsg, err := protocol.ParseUDPMessage(msg)
+		udpMsg, err := protocol.ParseUDPMessageReuseAddr(msg, io.lastAddr)
 		if err != nil {
 			// Invalid message, this is fine - just wait for the next
 			continue
 		}
+		io.lastAddr = udpMsg.Addr
 		return udpMsg, nil
 	}
 }

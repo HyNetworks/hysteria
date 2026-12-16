@@ -3,6 +3,7 @@ package utils
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -35,21 +36,25 @@ func StringToBps(s string) (uint64, error) {
 		return 0, err
 	}
 	unit := strings.TrimSpace(s[spl:])
-
-	switch strings.ToLower(unit) {
+	var bytesPerUnit uint64
+	switch unit {
 	case "b", "bps":
 		return v * Byte / 8, nil
 	case "k", "kb", "kbps":
-		return v * Kilobyte / 8, nil
+		bytesPerUnit = Kilobyte / 8
 	case "m", "mb", "mbps":
-		return v * Megabyte / 8, nil
+		bytesPerUnit = Megabyte / 8
 	case "g", "gb", "gbps":
-		return v * Gigabyte / 8, nil
+		bytesPerUnit = Gigabyte / 8
 	case "t", "tb", "tbps":
-		return v * Terabyte / 8, nil
+		bytesPerUnit = Terabyte / 8
 	default:
 		return 0, errors.New("unsupported unit")
 	}
+	if v > math.MaxUint64/bytesPerUnit {
+		return 0, strconv.ErrRange
+	}
+	return v * bytesPerUnit, nil
 }
 
 // ConvBandwidth handles both string and int types for bandwidth.

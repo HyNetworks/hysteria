@@ -66,7 +66,7 @@ func NewStandardResolverTLS(addr string, timeout time.Duration, sni string, inse
 // addDefaultPort adds the default DNS port (53) to the address if not present.
 func addDefaultPort(addr string) string {
 	if _, _, err := net.SplitHostPort(addr); err != nil {
-		return net.JoinHostPort(addr, "53")
+		return net.JoinHostPort(trimIPv6Brackets(addr), "53")
 	}
 	return addr
 }
@@ -74,9 +74,18 @@ func addDefaultPort(addr string) string {
 // addDefaultPortTLS adds the default DNS-over-TLS port (853) to the address if not present.
 func addDefaultPortTLS(addr string) string {
 	if _, _, err := net.SplitHostPort(addr); err != nil {
-		return net.JoinHostPort(addr, "853")
+		return net.JoinHostPort(trimIPv6Brackets(addr), "853")
 	}
 	return addr
+}
+
+// trimIPv6Brackets turns "[2001:db8::1]" into "2001:db8::1",
+// so that net.JoinHostPort does not bracket it a second time.
+func trimIPv6Brackets(host string) string {
+	if len(host) > 1 && host[0] == '[' && host[len(host)-1] == ']' {
+		return host[1 : len(host)-1]
+	}
+	return host
 }
 
 func timeoutOrDefault(timeout time.Duration) time.Duration {
