@@ -1624,7 +1624,7 @@ func (c *serverConfig) fillMasqHandler(hyConfig *server.Config) error {
 		if c.Masquerade.File.Dir == "" {
 			return configError{Field: "masquerade.file.dir", Err: errors.New("empty file directory")}
 		}
-		handler = http.FileServer(http.Dir(c.Masquerade.File.Dir))
+		handler = rejectConnect(http.FileServer(http.Dir(c.Masquerade.File.Dir)))
 	case "proxy":
 		var err error
 		handler, err = newMasqueradeProxyHandler(c.Masquerade.Proxy)
@@ -1642,7 +1642,7 @@ func (c *serverConfig) fillMasqHandler(hyConfig *server.Config) error {
 			// 233 is reserved for Hysteria authentication
 			return configError{Field: "masquerade.string.statusCode", Err: errors.New("invalid status code (must be 200-599, except 233)")}
 		}
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler = rejectConnect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			for k, v := range c.Masquerade.String.Headers {
 				w.Header().Set(k, v)
 			}
@@ -1652,7 +1652,7 @@ func (c *serverConfig) fillMasqHandler(hyConfig *server.Config) error {
 				w.WriteHeader(http.StatusOK) // Use 200 OK by default
 			}
 			_, _ = w.Write([]byte(c.Masquerade.String.Content))
-		})
+		}))
 	default:
 		return configError{Field: "masquerade.type", Err: errors.New("unsupported masquerade type")}
 	}
@@ -1863,6 +1863,19 @@ func (m *masqHandlerLogWrapper) ServeHTTP(w http.ResponseWriter, r *http.Request
 		zap.String("url", r.URL.String()),
 		zap.Bool("quic", m.QUIC))
 	m.H.ServeHTTP(w, r)
+}
+
+// rejectConnect answers CONNECT with 405, as we are not a forward proxy.
+// Handlers that ignore the method would otherwise reply 200, which clients
+// take as an established tunnel.
+func rejectConnect(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 func extractPortFromAddr(addr string) int {

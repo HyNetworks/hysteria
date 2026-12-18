@@ -13,6 +13,28 @@ import (
 	"time"
 )
 
+func TestNewHTTPOutboundDefaultPort(t *testing.T) {
+	tests := []struct {
+		url, addr string
+	}{
+		{"http://proxy.example.com", "proxy.example.com:80"},
+		{"https://proxy.example.com", "proxy.example.com:443"},
+		{"http://proxy.example.com:3128", "proxy.example.com:3128"},
+		{"http://[2001:db8::1]", "[2001:db8::1]:80"},
+		{"https://[2001:db8::1]", "[2001:db8::1]:443"},
+		{"http://[2001:db8::1]:3128", "[2001:db8::1]:3128"},
+	}
+	for _, test := range tests {
+		ob, err := NewHTTPOutbound(test.url, false)
+		if err != nil {
+			t.Fatalf("NewHTTPOutbound(%q): %v", test.url, err)
+		}
+		if got := ob.(*httpOutbound).Addr; got != test.addr {
+			t.Errorf("NewHTTPOutbound(%q) Addr = %q, want %q", test.url, got, test.addr)
+		}
+	}
+}
+
 func TestHTTPOutboundHTTPSUsesConfiguredServerName(t *testing.T) {
 	cert, err := newHTTPOutboundTestCert()
 	if err != nil {
