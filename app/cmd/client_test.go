@@ -152,6 +152,40 @@ func TestClientConfig(t *testing.T) {
 				IPv6Exclude: []string{"2001:db8::1/128"},
 			},
 		},
+		TAP: &tapConfig{
+			Name:    "hytap0",
+			MTU:     1400,
+			Timeout: 2 * time.Minute,
+			Gateway: struct {
+				IPv4         string `mapstructure:"ipv4"`
+				PrefixLength int    `mapstructure:"prefixLength"`
+			}{
+				IPv4:         "10.0.2.1",
+				PrefixLength: 24,
+			},
+			TCPForwarding: []tcpForwardingEntry{
+				{
+					Listen: "10.0.2.1:53",
+					Remote: "1.1.1.1:53",
+				},
+				{
+					Listen: "10.0.2.1:8080",
+					Remote: "198.51.100.10:80",
+				},
+			},
+			UDPForwarding: []udpForwardingEntry{
+				{
+					Listen:  "10.0.2.1:53",
+					Remote:  "1.1.1.1:53",
+					Timeout: time.Minute,
+				},
+				{
+					Listen:  "10.0.2.1:5353",
+					Remote:  "198.51.100.10:53",
+					Timeout: 30 * time.Second,
+				},
+			},
+		},
 	})
 }
 

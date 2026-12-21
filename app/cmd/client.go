@@ -33,6 +33,7 @@ import (
 	"github.com/apernet/hysteria/app/v2/internal/redirect"
 	"github.com/apernet/hysteria/app/v2/internal/sockopts"
 	"github.com/apernet/hysteria/app/v2/internal/socks5"
+	"github.com/apernet/hysteria/app/v2/internal/tap"
 	"github.com/apernet/hysteria/app/v2/internal/tproxy"
 	"github.com/apernet/hysteria/app/v2/internal/tun"
 	"github.com/apernet/hysteria/app/v2/internal/url"
@@ -92,6 +93,7 @@ type clientConfig struct {
 	UDPTProxy     *udpTProxyConfig       `mapstructure:"udpTProxy"`
 	TCPRedirect   *tcpRedirectConfig     `mapstructure:"tcpRedirect"`
 	TUN           *tunConfig             `mapstructure:"tun"`
+	TAP           *tapConfig             `mapstructure:"tap"`
 }
 
 type mimicConfig struct {
@@ -242,6 +244,18 @@ type tunConfig struct {
 		IPv4Exclude []string `mapstructure:"ipv4Exclude"`
 		IPv6Exclude []string `mapstructure:"ipv6Exclude"`
 	} `mapstructure:"route"`
+}
+
+type tapConfig struct {
+	Name    string        `mapstructure:"name"`
+	MTU     uint32        `mapstructure:"mtu"`
+	Timeout time.Duration `mapstructure:"timeout"`
+	Gateway struct {
+		IPv4         string `mapstructure:"ipv4"`
+		PrefixLength int    `mapstructure:"prefixLength"`
+	} `mapstructure:"gateway"`
+	TCPForwarding []tcpForwardingEntry `mapstructure:"tcpForwarding"`
+	UDPForwarding []udpForwardingEntry `mapstructure:"udpForwarding"`
 }
 
 func (c *clientConfig) fillServerAddr(hyConfig *client.Config) error {
@@ -931,6 +945,21 @@ func runClient(v *viper.Viper) {
 			return tunServer.Serve()
 		})
 	}
+	var tapServer *tap.Server
+	if config.TAP != nil {
+		tapServer, err = newTAPServer(*config.TAP, c)
+		if err != nil {
+			_ = c.Close()
+			logger.Fatal("failed to load client config", zap.Error(err))
+		}
+		defer tapServer.Close()
+		runner.Add("TAP", func() error {
+			logger.Info("TAP listening",
+				zap.String("interface", config.TAP.Name),
+				zap.String("gateway", config.TAP.Gateway.IPv4))
+			return tapServer.Serve()
+		})
+	}
 
 	signalChan := make(chan os.Signal, 1)
 	signal.Notify(signalChan, os.Interrupt, syscall.SIGTERM)
@@ -951,6 +980,9 @@ func runClient(v *viper.Viper) {
 			// Close these here as Fatal will exit the program without running defer
 			if tunServer != nil {
 				_ = tunServer.Close()
+			}
+			if tapServer != nil {
+				_ = tapServer.Close()
 			}
 			_ = c.Close()
 			if r.Err != nil {
@@ -1248,6 +1280,163 @@ func newTUNServer(config tunConfig, c client.Client) (*tun.Server, error) {
 	return server, nil
 }
 
+func newTAPServer(config tapConfig, c client.Client) (*tap.Server, error) {
+	return newTAPServerForGOOS(config, c, runtime.GOOS)
+}
+
+func newTAPServerForGOOS(config tapConfig, c client.Client, goos string) (*tap.Server, error) {
+	if goos != "linux" {
+		return nil, configError{Field: "tap", Err: fmt.Errorf("TAP is not supported on %s", goos)}
+	}
+	if config.Name == "" {
+		return nil, configError{Field: "tap.name", Err: errors.New("name is empty")}
+	}
+	if len(config.Name) > tap.MaxInterfaceNameLength {
+		return nil, configError{Field: "tap.name", Err: fmt.Errorf("name is too long (max %d bytes)", tap.MaxInterfaceNameLength)}
+	}
+	if config.MTU == 0 {
+		config.MTU = tap.DefaultMTU
+	}
+	if config.MTU < tap.MinMTU || config.MTU > tap.MaxMTU {
+		return nil, configError{Field: "tap.mtu", Err: fmt.Errorf("MTU must be between %d and %d", tap.MinMTU, tap.MaxMTU)}
+	}
+	if config.Timeout < 0 {
+		return nil, configError{Field: "tap.timeout", Err: errors.New("timeout must not be negative")}
+	}
+	if config.Timeout == 0 {
+		config.Timeout = tap.DefaultTimeout
+	}
+	if config.Gateway.IPv4 == "" {
+		return nil, configError{Field: "tap.gateway.ipv4", Err: errors.New("ipv4 is empty")}
+	}
+	gateway, err := netip.ParseAddr(config.Gateway.IPv4)
+	if err != nil {
+		return nil, configError{Field: "tap.gateway.ipv4", Err: err}
+	}
+	if !gateway.Is4() {
+		return nil, configError{Field: "tap.gateway.ipv4", Err: errors.New("address is not IPv4")}
+	}
+	gateway = gateway.Unmap()
+	if gateway.IsUnspecified() || gateway.IsMulticast() || gateway == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+		return nil, configError{Field: "tap.gateway.ipv4", Err: errors.New("address is not a unicast IPv4 address")}
+	}
+	prefixLen := config.Gateway.PrefixLength
+	if prefixLen < 1 || prefixLen > 30 {
+		return nil, configError{Field: "tap.gateway.prefixLength", Err: fmt.Errorf("prefix length must be between 1 and 30 (got %d)", prefixLen)}
+	}
+	prefix := netip.PrefixFrom(gateway, prefixLen).Masked()
+	broadcast := tap.BroadcastIPv4(prefix)
+	if gateway == prefix.Addr() {
+		return nil, configError{Field: "tap.gateway.ipv4", Err: errors.New("address is the subnet network address")}
+	}
+	if gateway == broadcast {
+		return nil, configError{Field: "tap.gateway.ipv4", Err: errors.New("address is the subnet broadcast address")}
+	}
+
+	tcpForwarding := make([]tap.TCPForwardingEntry, 0, len(config.TCPForwarding))
+	seenTCP := make(map[netip.AddrPort]struct{}, len(config.TCPForwarding))
+	for i, e := range config.TCPForwarding {
+		field := fmt.Sprintf("tap.tcpForwarding[%d]", i)
+		listen, err := parseTapListenAddr(e.Listen, gateway)
+		if err != nil {
+			return nil, configError{Field: field + ".listen", Err: err}
+		}
+		if _, exists := seenTCP[listen]; exists {
+			return nil, configError{Field: field + ".listen", Err: fmt.Errorf("duplicate TCP listener %s", listen)}
+		}
+		seenTCP[listen] = struct{}{}
+		if err := validateTapForwardRemote(e.Remote); err != nil {
+			return nil, configError{Field: field + ".remote", Err: err}
+		}
+		tcpForwarding = append(tcpForwarding, tap.TCPForwardingEntry{
+			Listen: listen,
+			Remote: e.Remote,
+		})
+	}
+
+	udpForwarding := make([]tap.UDPForwardingEntry, 0, len(config.UDPForwarding))
+	seenUDP := make(map[netip.AddrPort]struct{}, len(config.UDPForwarding))
+	for i, e := range config.UDPForwarding {
+		field := fmt.Sprintf("tap.udpForwarding[%d]", i)
+		listen, err := parseTapListenAddr(e.Listen, gateway)
+		if err != nil {
+			return nil, configError{Field: field + ".listen", Err: err}
+		}
+		if _, exists := seenUDP[listen]; exists {
+			return nil, configError{Field: field + ".listen", Err: fmt.Errorf("duplicate UDP listener %s", listen)}
+		}
+		seenUDP[listen] = struct{}{}
+		if err := validateTapForwardRemote(e.Remote); err != nil {
+			return nil, configError{Field: field + ".remote", Err: err}
+		}
+		if e.Timeout < 0 {
+			return nil, configError{Field: field + ".timeout", Err: errors.New("timeout must not be negative")}
+		}
+		timeout := e.Timeout
+		if timeout == 0 {
+			timeout = tap.DefaultUDPForwardTimeout
+		}
+		udpForwarding = append(udpForwarding, tap.UDPForwardingEntry{
+			Listen:  listen,
+			Remote:  e.Remote,
+			Timeout: timeout,
+		})
+	}
+
+	return &tap.Server{
+		HyClient:      c,
+		EventLogger:   &tapLogger{},
+		Logger:        logger,
+		IfName:        config.Name,
+		MTU:           config.MTU,
+		Timeout:       config.Timeout,
+		GatewayIPv4:   gateway,
+		PrefixLength:  prefixLen,
+		GatewayMAC:    tap.DefaultGatewayMAC,
+		TCPForwarding: tcpForwarding,
+		UDPForwarding: udpForwarding,
+	}, nil
+}
+
+func parseTapListenAddr(listen string, gateway netip.Addr) (netip.AddrPort, error) {
+	if listen == "" {
+		return netip.AddrPort{}, errors.New("listen address is empty")
+	}
+	addrPort, err := netip.ParseAddrPort(listen)
+	if err != nil {
+		return netip.AddrPort{}, err
+	}
+	if !addrPort.Addr().Is4() {
+		return netip.AddrPort{}, errors.New("listen address must be IPv4")
+	}
+	addr := addrPort.Addr().Unmap()
+	if addr != gateway {
+		return netip.AddrPort{}, fmt.Errorf("listen address must be gateway IPv4 %s", gateway)
+	}
+	if addrPort.Port() == 0 {
+		return netip.AddrPort{}, errors.New("port must be between 1 and 65535")
+	}
+	return netip.AddrPortFrom(addr, addrPort.Port()), nil
+}
+
+func validateTapForwardRemote(remote string) error {
+	if remote == "" {
+		return errors.New("remote address is empty")
+	}
+	host, portStr, err := net.SplitHostPort(remote)
+	if err != nil {
+		return err
+	}
+	if host == "" {
+		return errors.New("remote host is empty")
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("invalid remote port %q", portStr)
+	}
+	return nil
+}
+
 // parseServerAddrString parses server address string.
 // Server address can be in either "host:port" or "host" format (in which case we assume port 443).
 // An IPv6 host without a port can be given with or without brackets
@@ -1531,6 +1720,32 @@ func (l *tunLogger) UDPError(addr string, err error) {
 		logger.Debug("TUN UDP closed", zap.String("addr", addr))
 	} else {
 		logger.Warn("TUN UDP error", zap.String("addr", addr), zap.Error(err))
+	}
+}
+
+type tapLogger struct{}
+
+func (l *tapLogger) TCPRequest(addr, reqAddr string) {
+	logger.Debug("TAP TCP request", zap.String("addr", addr), zap.String("reqAddr", reqAddr))
+}
+
+func (l *tapLogger) TCPError(addr, reqAddr string, err error) {
+	if err == nil {
+		logger.Debug("TAP TCP closed", zap.String("addr", addr), zap.String("reqAddr", reqAddr))
+	} else {
+		logger.Warn("TAP TCP error", zap.String("addr", addr), zap.String("reqAddr", reqAddr), zap.Error(err))
+	}
+}
+
+func (l *tapLogger) UDPRequest(addr string) {
+	logger.Debug("TAP UDP request", zap.String("addr", addr))
+}
+
+func (l *tapLogger) UDPError(addr string, err error) {
+	if err == nil {
+		logger.Debug("TAP UDP closed", zap.String("addr", addr))
+	} else {
+		logger.Warn("TAP UDP error", zap.String("addr", addr), zap.Error(err))
 	}
 }
 
