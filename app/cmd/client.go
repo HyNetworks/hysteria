@@ -390,12 +390,16 @@ func (c *clientConfig) fillConnFactory(hyConfig *client.Config) error {
 	case "", "udp":
 		if hyConfig.ServerAddr.Network() == "udphop" {
 			hopAddr := hyConfig.ServerAddr.(*udphop.UDPHopAddr)
+			network := udpNetworkFromAddr(hopAddr)
 			openInner = func() (net.PacketConn, error) {
-				return udphop.NewUDPHopPacketConn(hopAddr, hopInterval, so.ListenUDP)
+				return udphop.NewUDPHopPacketConn(hopAddr, hopInterval, func() (net.PacketConn, error) {
+					return so.ListenUDPAddrNetwork(network, nil)
+				})
 			}
 		} else {
+			network := udpNetworkFromAddr(hyConfig.ServerAddr)
 			openInner = func() (net.PacketConn, error) {
-				return so.ListenUDP()
+				return so.ListenUDPAddrNetwork(network, nil)
 			}
 		}
 	default:
@@ -1615,10 +1619,16 @@ func newTUNServer(config tunConfig, c client.Client) (*tun.Server, error) {
 
 // parseServerAddrString parses server address string.
 // Server address can be in either "host:port" or "host" format (in which case we assume port 443).
+// An IPv6 host without a port can be given with or without brackets
+// ("2001:db8::1" or "[2001:db8::1]"); a URI always has them.
 func parseServerAddrString(addrStr string) (host, port, hostPort string) {
 	h, p, err := net.SplitHostPort(addrStr)
 	if err != nil {
-		return addrStr, "443", net.JoinHostPort(addrStr, "443")
+		host = addrStr
+		if len(host) > 1 && host[0] == '[' && host[len(host)-1] == ']' {
+			host = host[1 : len(host)-1]
+		}
+		return host, "443", net.JoinHostPort(host, "443")
 	}
 	return h, p, addrStr
 }
@@ -1708,6 +1718,32 @@ func punchPacketTypeString(t realm.PunchPacketType) string {
 
 func formatLogDuration(d time.Duration) string {
 	return d.Round(time.Millisecond).String()
+}
+
+// udpNetworkFromAddr returns "udp4" for IPv4, "udp6" for IPv6, "udp" otherwise.
+// This ensures an AF_INET socket is used on IPv4-only interfaces (e.g. Linux GRE tunnels),
+// which silently drop packets from AF_INET6 dual-stack sockets.
+func udpNetworkFromAddr(addr net.Addr) string {
+	var ip net.IP
+	switch a := addr.(type) {
+	case *net.UDPAddr:
+		if a != nil {
+			ip = a.IP
+		}
+	case *udphop.UDPHopAddr:
+		if a != nil {
+			ip = a.IP
+		}
+	default:
+		return "udp"
+	}
+	if ip.To4() != nil {
+		return "udp4"
+	}
+	if len(ip) > 0 {
+		return "udp6"
+	}
+	return "udp"
 }
 
 func connectLog(info *client.HandshakeInfo, count int) {

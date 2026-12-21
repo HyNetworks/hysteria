@@ -131,3 +131,43 @@ func TestUDPConnAdapterAddresses(t *testing.T) {
 	assert.ErrorIs(t, err, assert.AnError)
 	assert.Equal(t, "", addr)
 }
+
+// A host name must be resolved once and then reused, like an IP literal.
+func TestDirectOutboundUDPCachesHostname(t *testing.T) {
+	peer, port := udpTestPeer(t, "udp4", "127.0.0.1:0")
+	conn, err := NewDirectOutboundSimple(DirectOutboundMode4).UDP(&AddrEx{Host: "localhost", Port: port})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	_, err = conn.WriteTo([]byte("x"), &AddrEx{Host: "localhost", Port: port})
+	require.NoError(t, err)
+	buf := make([]byte, 16)
+	n, _, err := peer.ReadFrom(buf)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("x"), buf[:n])
+
+	last := conn.(*directOutboundUDPConn).lastWrite.Load()
+	require.NotNil(t, last)
+	assert.Equal(t, "localhost", last.Host)
+	assert.Equal(t, port, last.Port)
+}
+
+// The answer of the resolver in the pipeline, given when the session is
+// created, must be used for the packets instead of resolving again.
+func TestDirectOutboundUDPReusesResolverResult(t *testing.T) {
+	peer, port := udpTestPeer(t, "udp4", "127.0.0.1:0")
+	conn, err := NewDirectOutboundSimple(DirectOutboundModeAuto).UDP(&AddrEx{
+		Host:        "resolver.invalid", // Cannot be resolved by the built-in resolver
+		Port:        port,
+		ResolveInfo: &ResolveInfo{IPv4: net.ParseIP("127.0.0.1").To4()},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	_, err = conn.WriteTo([]byte("r"), &AddrEx{Host: "resolver.invalid", Port: port})
+	require.NoError(t, err)
+	buf := make([]byte, 16)
+	n, _, err := peer.ReadFrom(buf)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("r"), buf[:n])
+}

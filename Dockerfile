@@ -1,4 +1,4 @@
-FROM golang:1-alpine AS builder
+FROM golang:1.27-alpine AS builder
 
 # GOPROXY is disabled by default, use:
 # docker build --build-arg GOPROXY="https://goproxy.io" ...

@@ -333,31 +333,42 @@ func (u *directOutboundUDPConn) ReadFrom(b []byte) (int, *AddrEx, error) {
 }
 
 func (u *directOutboundUDPConn) WriteTo(b []byte, addr *AddrEx) (int, error) {
-	// Only IP literals are cached, host names are resolved every time
-	isLiteral := false
-	if addr.ResolveInfo == nil {
-		last := u.lastWrite.Load()
-		if last != nil && last.Host == addr.Host && last.Port == addr.Port {
-			return u.UDPConn.WriteToUDPAddrPort(b, last.AddrPort)
+	if addr.ResolveInfo != nil {
+		// Already resolved by the caller, use as is
+		ip, err := u.selectIP(addr.ResolveInfo)
+		if err != nil {
+			return 0, err
 		}
-		isLiteral = tryParseIP(addr)
-		if !isLiteral {
+		return u.UDPConn.WriteToUDPAddrPort(b, netip.AddrPortFrom(ipToNetipAddr(ip), addr.Port))
+	}
+	// Resolve once and stick to the result, so that the packets of a flow
+	// are never spread across the IPs of a host name
+	last := u.lastWrite.Load()
+	if last == nil || last.Host != addr.Host || last.Port != addr.Port {
+		if !tryParseIP(addr) {
 			u.directOutbound.resolve(addr)
 		}
+		var err error
+		if last, err = u.cacheWrite(addr); err != nil {
+			return 0, err
+		}
 	}
+	return u.UDPConn.WriteToUDPAddrPort(b, last.AddrPort)
+}
+
+// cacheWrite remembers the IP selected from addr.ResolveInfo as the write target of addr.
+func (u *directOutboundUDPConn) cacheWrite(addr *AddrEx) (*directOutboundUDPWrite, error) {
 	ip, err := u.selectIP(addr.ResolveInfo)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	addrPort := netip.AddrPortFrom(ipToNetipAddr(ip), addr.Port)
-	if isLiteral {
-		u.lastWrite.Store(&directOutboundUDPWrite{
-			Host:     addr.Host,
-			Port:     addr.Port,
-			AddrPort: addrPort,
-		})
+	last := &directOutboundUDPWrite{
+		Host:     addr.Host,
+		Port:     addr.Port,
+		AddrPort: netip.AddrPortFrom(ipToNetipAddr(ip), addr.Port),
 	}
-	return u.UDPConn.WriteToUDPAddrPort(b, addrPort)
+	u.lastWrite.Store(last)
+	return last, nil
 }
 
 // selectIP picks the resolved IP to send to, based on the socket's address family and the outbound mode.
@@ -448,11 +459,16 @@ func (d *directOutbound) UDP(reqAddr *AddrEx) (UDPConn, error) {
 				return nil, err
 			}
 		}
-		return &directOutboundUDPConn{
+		conn := &directOutboundUDPConn{
 			directOutbound: d,
 			UDPConn:        c,
 			State:          udpConnStateDualStack,
-		}, nil
+		}
+		if reqAddr.ResolveInfo != nil {
+			// Keep the answer of the resolver in the pipeline for the packets that follow
+			_, _ = conn.cacheWrite(reqAddr)
+		}
+		return conn, nil
 	} else {
 		// Bind address specified,
 		// need to check what kind of address is in reqAddr
@@ -530,10 +546,13 @@ func (d *directOutbound) UDP(reqAddr *AddrEx) (UDPConn, error) {
 		}
 		// We don't support binding to both device & address at the same time,
 		// so d.DeviceName is ignored in this case.
-		return &directOutboundUDPConn{
+		conn := &directOutboundUDPConn{
 			directOutbound: d,
 			UDPConn:        c,
 			State:          state,
-		}, nil
+		}
+		// Keep the address this socket was created for
+		_, _ = conn.cacheWrite(reqAddr)
+		return conn, nil
 	}
 }
