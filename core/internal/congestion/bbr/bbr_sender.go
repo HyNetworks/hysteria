@@ -823,7 +823,13 @@ func (b *bbrSender) checkIfFullBandwidthReached(lastPacketSendState *sendTimeSta
 }
 
 func (b *bbrSender) maybeAppLimited(bytesInFlight congestion.ByteCount) {
-	if bytesInFlight < b.getTargetCongestionWindow(1) {
+	target := b.getTargetCongestionWindow(1)
+	if !b.isAtFullBandwidth {
+		// While STARTUP is active, the window may be much larger than the BDP
+		// estimated from an ACK-only stream. Do not treat that trickle as filling it.
+		target = max(target, b.congestionWindow/2)
+	}
+	if bytesInFlight < target {
 		b.sampler.OnAppLimited()
 	}
 }

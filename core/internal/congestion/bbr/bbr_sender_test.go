@@ -2,10 +2,23 @@ package bbr
 
 import (
 	"testing"
+	"time"
 
 	"github.com/apernet/quic-go/congestion"
 	"github.com/stretchr/testify/require"
 )
+
+type zeroRTTStats struct{}
+
+func (zeroRTTStats) MinRTT() time.Duration                     { return 0 }
+func (zeroRTTStats) LatestRTT() time.Duration                  { return 0 }
+func (zeroRTTStats) SmoothedRTT() time.Duration                { return 0 }
+func (zeroRTTStats) MeanDeviation() time.Duration              { return 0 }
+func (zeroRTTStats) MaxAckDelay() time.Duration                { return 0 }
+func (zeroRTTStats) PTO(bool) time.Duration                    { return 0 }
+func (zeroRTTStats) UpdateRTT(time.Duration, time.Duration)    {}
+func (zeroRTTStats) SetMaxAckDelay(time.Duration)              {}
+func (zeroRTTStats) SetInitialRTT(time.Duration)               {}
 
 func TestSetMaxDatagramSizeRescalesPacketSizedWindows(t *testing.T) {
 	const oldMaxDatagramSize = congestion.ByteCount(1000)
@@ -114,6 +127,25 @@ func TestNewBbrSenderAppliesProfiles(t *testing.T) {
 			require.Equal(t, b.highCwndGain, b.congestionWindowGain)
 		})
 	}
+}
+
+func TestMaybeAppLimitedDuringStartupAccountsForCongestionWindow(t *testing.T) {
+	b := NewBbrSender(DefaultClock{}, congestion.InitialPacketSize, ProfileStandard)
+	b.mode = bbrModeStartup
+	b.SetRTTStatsProvider(zeroRTTStats{})
+	b.congestionWindow = 512 * 1024
+	// A small BDP from ACK-only traffic keeps the STARTUP target window tiny.
+	b.initialCongestionWindow = 4 * congestion.InitialPacketSize
+	b.minCongestionWindow = 4 * congestion.InitialPacketSize
+
+	b.sampler.isAppLimited = false
+	b.maybeAppLimited(b.congestionWindow / 4)
+	require.True(t, b.sampler.isAppLimited, "STARTUP with ACK-only traffic should stay app-limited")
+
+	b.isAtFullBandwidth = true
+	b.sampler.isAppLimited = false
+	b.maybeAppLimited(b.congestionWindow / 4)
+	require.False(t, b.sampler.isAppLimited, "after STARTUP the BDP-based check should apply")
 }
 
 func TestParseProfile(t *testing.T) {
