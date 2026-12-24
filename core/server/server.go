@@ -94,6 +94,7 @@ func NewServer(config *Config) (Server, error) {
 		config:   config,
 		tr:       tr,
 		listener: listener,
+		conns:    make(map[*quic.Conn]struct{}),
 	}, nil
 }
 
@@ -101,6 +102,9 @@ type serverImpl struct {
 	config   *Config
 	tr       *quic.Transport
 	listener *quic.Listener
+
+	connMutex sync.Mutex
+	conns     map[*quic.Conn]struct{}
 }
 
 func (s *serverImpl) Serve() error {
@@ -109,12 +113,27 @@ func (s *serverImpl) Serve() error {
 		if err != nil {
 			return err
 		}
+		s.connMutex.Lock()
+		s.conns[conn] = struct{}{}
+		s.connMutex.Unlock()
 		go s.handleClient(conn)
 	}
 }
 
 func (s *serverImpl) Close() error {
-	err := errors.Join(s.listener.Close(), s.tr.Close(), s.config.Conn.Close())
+	err := s.listener.Close()
+	s.connMutex.Lock()
+	conns := make([]*quic.Conn, 0, len(s.conns))
+	for conn := range s.conns {
+		conns = append(conns, conn)
+	}
+	s.connMutex.Unlock()
+	// Notify connected clients before tearing down the transport, otherwise
+	// they only notice the shutdown after the QUIC idle timeout.
+	for _, conn := range conns {
+		_ = conn.CloseWithError(closeErrCodeOK, "server shutting down")
+	}
+	err = errors.Join(err, s.tr.Close(), s.config.Conn.Close())
 	if s.config.Cleanup != nil {
 		err = errors.Join(err, s.config.Cleanup.Close())
 	}
@@ -122,6 +141,11 @@ func (s *serverImpl) Close() error {
 }
 
 func (s *serverImpl) handleClient(conn *quic.Conn) {
+	defer func() {
+		s.connMutex.Lock()
+		delete(s.conns, conn)
+		s.connMutex.Unlock()
+	}()
 	handler := newH3sHandler(s.config, conn)
 	h3s := http3.Server{
 		Handler:          handler,
