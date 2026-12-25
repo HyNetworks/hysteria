@@ -23,18 +23,36 @@ func newFastOpenDialer(netDialer *net.Dialer) *fastOpenDialer {
 // Dial returns immediately without actually establishing a connection.
 // The connection will be established by the first Write() call.
 func (d *fastOpenDialer) Dial(network, address string) (net.Conn, error) {
-	return &fastOpenConn{
-		dialer:    d.dialer,
-		network:   network,
-		address:   address,
-		readyChan: make(chan struct{}),
-	}, nil
+	return newFastOpenConn(d.target(network, address)), nil
 }
 
-type fastOpenConn struct {
+func (d *fastOpenDialer) target(network, address string) fastOpenTarget {
+	return fastOpenTarget{dialer: d.dialer, network: network, address: address}
+}
+
+// fastOpenTarget is one address a fastOpenConn may connect to.
+type fastOpenTarget struct {
 	dialer  *tfo.Dialer
 	network string
 	address string
+}
+
+// newFastOpenConn returns a fastOpenConn that dials on its first Write. The
+// targets are tried in order, and the first one that connects is used.
+// targets must not be empty.
+//
+// Racing targets (as dualStackDialTCP does for normal dials) does not work
+// here: the dial only happens once there is data to send, and that data goes
+// out with the SYN, so racing would deliver it to the target twice.
+func newFastOpenConn(targets ...fastOpenTarget) *fastOpenConn {
+	return &fastOpenConn{
+		targets:   targets,
+		readyChan: make(chan struct{}),
+	}
+}
+
+type fastOpenConn struct {
+	targets []fastOpenTarget
 
 	conn      net.Conn
 	connLock  sync.RWMutex
@@ -97,8 +115,14 @@ func (c *fastOpenConn) Write(b []byte) (n int, err error) {
 		return conn.Write(b)
 	}
 
-	conn, err = c.dialer.Dial(c.network, c.address, b)
+	for _, t := range c.targets {
+		conn, err = t.dialer.Dial(t.network, t.address, b)
+		if err == nil {
+			break
+		}
+	}
 	if err != nil {
+		// All targets failed, return the error from the last one
 		close(c.readyChan)
 		return 0, err
 	}
@@ -168,7 +192,9 @@ func (c *fastOpenConn) RemoteAddr() net.Addr {
 		return conn.RemoteAddr()
 	}
 
-	addr, err := net.ResolveTCPAddr(c.network, c.address)
+	// Not connected yet, report the first target we will try
+	t := c.targets[0]
+	addr, err := net.ResolveTCPAddr(t.network, t.address)
 	if err != nil {
 		return nil
 	}
