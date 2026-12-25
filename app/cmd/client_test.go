@@ -42,6 +42,7 @@ func TestClientConfig(t *testing.T) {
 				HopInterval:    30 * time.Second,
 				MinHopInterval: 10 * time.Second,
 				MaxHopInterval: 50 * time.Second,
+				HopOnTimeout:   true,
 			},
 		},
 		Obfs: clientConfigObfs{
@@ -409,6 +410,14 @@ func TestClientTransportUDPHopIntervalConfig(t *testing.T) {
 			MaxHopInterval: 30 * time.Second,
 		}).hopIntervalConfig()
 		assert.EqualError(t, err, "hopInterval cannot be used together with minHopInterval or maxHopInterval")
+	})
+
+	t.Run("rejects interval with hopOnTimeout", func(t *testing.T) {
+		_, err := (clientConfigTransportUDP{
+			HopInterval:  30 * time.Second,
+			HopOnTimeout: true,
+		}).hopIntervalConfig()
+		assert.EqualError(t, err, "hopOnTimeout cannot be used together with a hop interval")
 	})
 
 	t.Run("rejects partial range", func(t *testing.T) {
