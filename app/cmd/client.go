@@ -564,10 +564,16 @@ func (c *clientConfig) URI() string {
 			user = url.User(c.Auth)
 		}
 	}
+	host := c.Server
+	if strings.Contains(host, ":") && net.ParseIP(host) != nil {
+		// A bare IPv6 address must be bracketed in a URI, otherwise its
+		// last group is read as the port.
+		host = "[" + host + "]"
+	}
 	u := url.URL{
 		Scheme:   "hysteria2",
 		User:     user,
-		Host:     c.Server,
+		Host:     host,
 		Path:     "/",
 		RawQuery: q.Encode(),
 	}

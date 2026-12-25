@@ -3,6 +3,7 @@ package cmd
 import (
 	"net"
 	"net/netip"
+	"net/url"
 	"testing"
 	"time"
 
@@ -243,6 +244,38 @@ func TestClientConfigURI(t *testing.T) {
 			if test.config != nil {
 				assert.Equal(t, test.config.URI(), test.uri)
 			}
+		})
+	}
+}
+
+// TestClientConfigURIBareIPv6 tests that a bare IPv6 server address is
+// bracketed in the generated URI, and that the URI points to the same address.
+func TestClientConfigURIBareIPv6(t *testing.T) {
+	tests := []struct {
+		server string
+		uri    string
+	}{
+		{"2001:db8::1", "hysteria2://pw@[2001:db8::1]/"},
+		{"2001:db8::1:443", "hysteria2://pw@[2001:db8::1:443]/"},
+		{"::1", "hysteria2://pw@[::1]/"},
+		{"::ffff:192.0.2.1", "hysteria2://pw@[::ffff:192.0.2.1]/"},
+	}
+	for _, test := range tests {
+		t.Run(test.server, func(t *testing.T) {
+			c := &clientConfig{Server: test.server, Auth: "pw"}
+			uri := c.URI()
+			assert.Equal(t, test.uri, uri)
+
+			u, err := url.Parse(uri)
+			assert.NoError(t, err)
+			assert.Equal(t, test.server, u.Hostname())
+			assert.Equal(t, "", u.Port())
+
+			nc := &clientConfig{Server: uri}
+			assert.True(t, nc.parseURI())
+			_, _, wantHostPort := parseServerAddrString(test.server)
+			_, _, gotHostPort := parseServerAddrString(nc.Server)
+			assert.Equal(t, wantHostPort, gotHostPort)
 		})
 	}
 }
