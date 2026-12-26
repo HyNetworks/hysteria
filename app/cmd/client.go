@@ -253,6 +253,7 @@ type tapConfig struct {
 	Gateway struct {
 		IPv4         string `mapstructure:"ipv4"`
 		PrefixLength int    `mapstructure:"prefixLength"`
+		MAC          string `mapstructure:"mac"`
 	} `mapstructure:"gateway"`
 	TCPForwarding []tcpForwardingEntry `mapstructure:"tcpForwarding"`
 	UDPForwarding []udpForwardingEntry `mapstructure:"udpForwarding"`
@@ -1332,6 +1333,25 @@ func newTAPServerForGOOS(config tapConfig, c client.Client, goos string) (*tap.S
 	if gateway == broadcast {
 		return nil, configError{Field: "tap.gateway.ipv4", Err: errors.New("address is the subnet broadcast address")}
 	}
+	gatewayMAC := tap.DefaultGatewayMAC
+	if config.Gateway.MAC != "" {
+		parsedMAC, err := net.ParseMAC(config.Gateway.MAC)
+		if err != nil {
+			return nil, configError{Field: "tap.gateway.mac", Err: err}
+		}
+		if len(parsedMAC) != 6 {
+			return nil, configError{Field: "tap.gateway.mac", Err: fmt.Errorf("MAC address must be 6 bytes (got %d)", len(parsedMAC))}
+		}
+		var mac [6]byte
+		copy(mac[:], parsedMAC)
+		if mac == ([6]byte{}) {
+			return nil, configError{Field: "tap.gateway.mac", Err: errors.New("MAC address must not be all zero")}
+		}
+		if mac[0]&1 != 0 {
+			return nil, configError{Field: "tap.gateway.mac", Err: errors.New("MAC address must be unicast")}
+		}
+		gatewayMAC = mac
+	}
 
 	tcpForwarding := make([]tap.TCPForwardingEntry, 0, len(config.TCPForwarding))
 	seenTCP := make(map[netip.AddrPort]struct{}, len(config.TCPForwarding))
@@ -1392,7 +1412,7 @@ func newTAPServerForGOOS(config tapConfig, c client.Client, goos string) (*tap.S
 		Timeout:       config.Timeout,
 		GatewayIPv4:   gateway,
 		PrefixLength:  prefixLen,
-		GatewayMAC:    tap.DefaultGatewayMAC,
+		GatewayMAC:    gatewayMAC,
 		TCPForwarding: tcpForwarding,
 		UDPForwarding: udpForwarding,
 	}, nil

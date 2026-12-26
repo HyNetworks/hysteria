@@ -127,6 +127,7 @@ tap:
   gateway:
     ipv4: 10.0.2.1
     prefixLength: 24
+    mac: "02:00:00:00:00:02"
   tcpForwarding:
     - listen: 10.0.2.1:53
       remote: 1.1.1.1:53

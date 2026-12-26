@@ -159,9 +159,11 @@ func TestClientConfig(t *testing.T) {
 			Gateway: struct {
 				IPv4         string `mapstructure:"ipv4"`
 				PrefixLength int    `mapstructure:"prefixLength"`
+				MAC          string `mapstructure:"mac"`
 			}{
 				IPv4:         "10.0.2.1",
 				PrefixLength: 24,
+				MAC:          "02:00:00:00:00:02",
 			},
 			TCPForwarding: []tcpForwardingEntry{
 				{

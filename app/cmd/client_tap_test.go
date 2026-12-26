@@ -29,12 +29,14 @@ func TestNewTAPServerDefaults(t *testing.T) {
 	assert.Equal(t, tap.DefaultTimeout, server.Timeout)
 	assert.Equal(t, "10.0.2.1", server.GatewayIPv4.String())
 	assert.Equal(t, 24, server.PrefixLength)
+	assert.Equal(t, tap.DefaultGatewayMAC, server.GatewayMAC)
 }
 
 func TestNewTAPServerPreservesExplicitValues(t *testing.T) {
 	c := validTapConfig()
 	c.MTU = 1400
 	c.Timeout = 2 * time.Minute
+	c.Gateway.MAC = "02:aa:bb:cc:dd:ee"
 	c.TCPForwarding = []tcpForwardingEntry{
 		{Listen: "10.0.2.1:8080", Remote: "198.51.100.10:80"},
 	}
@@ -45,6 +47,7 @@ func TestNewTAPServerPreservesExplicitValues(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint32(1400), server.MTU)
 	assert.Equal(t, 2*time.Minute, server.Timeout)
+	assert.Equal(t, [6]byte{0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee}, server.GatewayMAC)
 	require.Len(t, server.TCPForwarding, 1)
 	assert.Equal(t, "10.0.2.1:8080", server.TCPForwarding[0].Listen.String())
 	assert.Equal(t, "198.51.100.10:80", server.TCPForwarding[0].Remote)
@@ -176,6 +179,30 @@ func TestNewTAPServerValidation(t *testing.T) {
 			goos:   "linux",
 			mutate: func(c *tapConfig) { c.Gateway.PrefixLength = 32 },
 			field:  "tap.gateway.prefixLength",
+		},
+		{
+			name:   "invalid gateway mac",
+			goos:   "linux",
+			mutate: func(c *tapConfig) { c.Gateway.MAC = "not-a-mac" },
+			field:  "tap.gateway.mac",
+		},
+		{
+			name:   "eui64 gateway mac",
+			goos:   "linux",
+			mutate: func(c *tapConfig) { c.Gateway.MAC = "02:00:00:00:00:01:02:03" },
+			field:  "tap.gateway.mac",
+		},
+		{
+			name:   "zero gateway mac",
+			goos:   "linux",
+			mutate: func(c *tapConfig) { c.Gateway.MAC = "00:00:00:00:00:00" },
+			field:  "tap.gateway.mac",
+		},
+		{
+			name:   "multicast gateway mac",
+			goos:   "linux",
+			mutate: func(c *tapConfig) { c.Gateway.MAC = "03:00:00:00:00:01" },
+			field:  "tap.gateway.mac",
 		},
 		{
 			name: "tcp listen empty",
