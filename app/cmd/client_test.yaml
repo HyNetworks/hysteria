@@ -119,3 +119,25 @@ tun:
     ipv6: [ "2000::/3" ]
     ipv4Exclude: [ 192.0.2.1/32 ]
     ipv6Exclude: [ "2001:db8::1/128" ]
+
+tap:
+  name: "hytap0"
+  mtu: 1400
+  timeout: 2m
+  maxUDPSessions: 2048
+  gateway:
+    ipv4: 10.0.2.1
+    prefixLength: 24
+    mac: "02:00:00:00:00:02"
+  tcpForwarding:
+    - listen: 10.0.2.1:53
+      remote: 1.1.1.1:53
+    - listen: 10.0.2.1:8080
+      remote: 198.51.100.10:80
+  udpForwarding:
+    - listen: 10.0.2.1:53
+      remote: 1.1.1.1:53
+      timeout: 1m
+    - listen: 10.0.2.1:5353
+      remote: 198.51.100.10:53
+      timeout: 30s
