@@ -153,9 +153,10 @@ func TestClientConfig(t *testing.T) {
 			},
 		},
 		TAP: &tapConfig{
-			Name:    "hytap0",
-			MTU:     1400,
-			Timeout: 2 * time.Minute,
+			Name:           "hytap0",
+			MTU:            1400,
+			Timeout:        2 * time.Minute,
+			MaxUDPSessions: 2048,
 			Gateway: struct {
 				IPv4         string `mapstructure:"ipv4"`
 				PrefixLength int    `mapstructure:"prefixLength"`

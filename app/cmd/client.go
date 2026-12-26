@@ -247,10 +247,11 @@ type tunConfig struct {
 }
 
 type tapConfig struct {
-	Name    string        `mapstructure:"name"`
-	MTU     uint32        `mapstructure:"mtu"`
-	Timeout time.Duration `mapstructure:"timeout"`
-	Gateway struct {
+	Name           string        `mapstructure:"name"`
+	MTU            uint32        `mapstructure:"mtu"`
+	Timeout        time.Duration `mapstructure:"timeout"`
+	MaxUDPSessions int           `mapstructure:"maxUDPSessions"`
+	Gateway        struct {
 		IPv4         string `mapstructure:"ipv4"`
 		PrefixLength int    `mapstructure:"prefixLength"`
 		MAC          string `mapstructure:"mac"`
@@ -1307,6 +1308,12 @@ func newTAPServerForGOOS(config tapConfig, c client.Client, goos string) (*tap.S
 	if config.Timeout == 0 {
 		config.Timeout = tap.DefaultTimeout
 	}
+	if config.MaxUDPSessions < 0 {
+		return nil, configError{Field: "tap.maxUDPSessions", Err: errors.New("maxUDPSessions must not be negative")}
+	}
+	if config.MaxUDPSessions == 0 {
+		config.MaxUDPSessions = tap.DefaultMaxUDPSessions
+	}
 	if config.Gateway.IPv4 == "" {
 		return nil, configError{Field: "tap.gateway.ipv4", Err: errors.New("ipv4 is empty")}
 	}
@@ -1404,17 +1411,18 @@ func newTAPServerForGOOS(config tapConfig, c client.Client, goos string) (*tap.S
 	}
 
 	return &tap.Server{
-		HyClient:      c,
-		EventLogger:   &tapLogger{},
-		Logger:        logger,
-		IfName:        config.Name,
-		MTU:           config.MTU,
-		Timeout:       config.Timeout,
-		GatewayIPv4:   gateway,
-		PrefixLength:  prefixLen,
-		GatewayMAC:    gatewayMAC,
-		TCPForwarding: tcpForwarding,
-		UDPForwarding: udpForwarding,
+		HyClient:       c,
+		EventLogger:    &tapLogger{},
+		Logger:         logger,
+		IfName:         config.Name,
+		MTU:            config.MTU,
+		Timeout:        config.Timeout,
+		MaxUDPSessions: config.MaxUDPSessions,
+		GatewayIPv4:    gateway,
+		PrefixLength:   prefixLen,
+		GatewayMAC:     gatewayMAC,
+		TCPForwarding:  tcpForwarding,
+		UDPForwarding:  udpForwarding,
 	}, nil
 }
 

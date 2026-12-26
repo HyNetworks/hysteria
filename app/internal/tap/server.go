@@ -31,8 +31,11 @@ const (
 	// gateway UDP forwarding listeners.
 	DefaultUDPForwardTimeout = 60 * time.Second
 
+	// DefaultMaxUDPSessions is the default maximum number of concurrent
+	// catch-all UDP sessions.
+	DefaultMaxUDPSessions = 1024
+
 	maxTCPInFlight = 1024
-	maxUDPFlows    = 1024
 )
 
 // DefaultGatewayMAC is a deterministic locally administered MAC address for
@@ -74,6 +77,9 @@ type Server struct {
 	MTU    uint32
 	// Timeout is the idle timeout for catch-all UDP flows.
 	Timeout time.Duration
+	// MaxUDPSessions is the maximum number of concurrent catch-all UDP
+	// sessions. Zero uses DefaultMaxUDPSessions.
+	MaxUDPSessions int
 
 	GatewayIPv4  netip.Addr
 	PrefixLength int
@@ -94,11 +100,12 @@ type Server struct {
 	ready   chan struct{}
 	closers []io.Closer // closed in reverse order
 
-	ctx       context.Context
-	cancel    context.CancelFunc
-	netStack  *stack.Stack
-	subnet    netip.Prefix
-	broadcast netip.Addr
+	ctx        context.Context
+	cancel     context.CancelFunc
+	netStack   *stack.Stack
+	subnet     netip.Prefix
+	broadcast  netip.Addr
+	udpLimiter *udpSessionLimiter
 
 	flowMu      sync.Mutex
 	flowsClosed bool
@@ -186,6 +193,12 @@ func (s *Server) start() error {
 	if s.Timeout == 0 {
 		s.Timeout = DefaultTimeout
 	}
+	if s.MaxUDPSessions < 0 {
+		return errors.New("TAP max UDP sessions must not be negative")
+	}
+	if s.MaxUDPSessions == 0 {
+		s.MaxUDPSessions = DefaultMaxUDPSessions
+	}
 
 	subnet, broadcast, err := normalizeGateway(s.GatewayIPv4, s.PrefixLength)
 	if err != nil {
@@ -204,6 +217,7 @@ func (s *Server) start() error {
 	s.ctx = ctx
 	s.cancel = cancel
 	s.udpFlows = make(map[stack.TransportEndpointID]*udpFlow)
+	s.udpLimiter = newUDPSessionLimiter(s.MaxUDPSessions)
 
 	factory := s.linkFactory
 	if factory == nil {
@@ -285,4 +299,32 @@ type closerFunc func() error
 
 func (f closerFunc) Close() error {
 	return f()
+}
+
+type udpSessionLimiter struct {
+	mu     sync.Mutex
+	limit  int
+	active int
+}
+
+func newUDPSessionLimiter(limit int) *udpSessionLimiter {
+	return &udpSessionLimiter{limit: limit}
+}
+
+func (l *udpSessionLimiter) TryAcquire() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.active >= l.limit {
+		return false
+	}
+	l.active++
+	return true
+}
+
+func (l *udpSessionLimiter) Release() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.active > 0 {
+		l.active--
+	}
 }

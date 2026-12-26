@@ -21,6 +21,19 @@ import (
 	"github.com/apernet/hysteria/core/v2/client"
 )
 
+const (
+	udpReadBufferSize = 4096
+
+	// Hysteria's serialized UDP message has an 8-byte fixed header plus the
+	// address length and address bytes. A payload of this size cannot fit in
+	// the protocol's 4096-byte message buffer, even without the address, so
+	// such datagrams are dropped here. Smaller payloads that still exceed the
+	// exact serialized size after adding the address header are passed to
+	// HyClient, whose protocol routines silently drop any message that does not
+	// fit their 4096-byte buffer, keeping this check simple.
+	maxUDPPayloadSize = udpReadBufferSize - 8
+)
+
 type udpFlow struct {
 	conn      *gonet.UDPConn
 	hyConn    client.HyUDPConn
@@ -145,18 +158,18 @@ func (s *Server) handleUDPPacket(id stack.TransportEndpointID, pkt *stack.Packet
 	}
 
 	s.flowMu.Lock()
-	if s.flowsClosed || len(s.udpFlows) >= maxUDPFlows {
-		closed := s.flowsClosed
+	if s.flowsClosed {
 		s.flowMu.Unlock()
-		if closed {
-			s.logger().Debug("TAP dropped UDP packet during shutdown")
-		} else {
-			s.logger().Warn("TAP dropped UDP flow: too many concurrent flows",
-				zap.Int("limit", maxUDPFlows))
-		}
+		s.logger().Debug("TAP dropped UDP packet during shutdown")
 		return true
 	}
 	s.flowMu.Unlock()
+
+	if !s.acquireUDPSession() {
+		s.logger().Debug("TAP dropped UDP flow: too many concurrent UDP sessions",
+			zap.Int("limit", s.MaxUDPSessions))
+		return true
+	}
 
 	// Use NewForwarderRequest directly instead of udp.NewForwarder: the latter
 	// clones the packet in HandlePacket and never releases that clone in this
@@ -167,6 +180,7 @@ func (s *Server) handleUDPPacket(id stack.TransportEndpointID, pkt *stack.Packet
 	var wq waiter.Queue
 	ep, err := req.CreateEndpoint(&wq)
 	if err != nil {
+		s.releaseUDPSession()
 		s.logger().Debug("TAP failed to create UDP endpoint",
 			zap.String("destination", target),
 			zap.Error(gonet.TranslateNetstackError(err)))
@@ -176,13 +190,15 @@ func (s *Server) handleUDPPacket(id stack.TransportEndpointID, pkt *stack.Packet
 	flow := &udpFlow{conn: conn}
 
 	s.flowMu.Lock()
-	if s.flowsClosed || len(s.udpFlows) >= maxUDPFlows {
+	if s.flowsClosed {
 		s.flowMu.Unlock()
+		s.releaseUDPSession()
 		_ = conn.Close()
 		return true
 	}
 	if _, exists := s.udpFlows[id]; exists {
 		s.flowMu.Unlock()
+		s.releaseUDPSession()
 		_ = conn.Close()
 		return true
 	}
@@ -195,6 +211,19 @@ func (s *Server) handleUDPPacket(id stack.TransportEndpointID, pkt *stack.Packet
 	return true
 }
 
+func (s *Server) acquireUDPSession() bool {
+	if s.udpLimiter == nil {
+		return true
+	}
+	return s.udpLimiter.TryAcquire()
+}
+
+func (s *Server) releaseUDPSession() {
+	if s.udpLimiter != nil {
+		s.udpLimiter.Release()
+	}
+}
+
 func (s *Server) unregisterUDPFlow(id stack.TransportEndpointID, flow *udpFlow) {
 	s.flowMu.Lock()
 	if s.udpFlows[id] == flow {
@@ -205,6 +234,7 @@ func (s *Server) unregisterUDPFlow(id stack.TransportEndpointID, flow *udpFlow) 
 
 func (s *Server) runUDPFlow(flow *udpFlow, target string, id stack.TransportEndpointID, source string) {
 	defer s.flowWG.Done()
+	defer s.releaseUDPSession()
 	defer s.unregisterUDPFlow(id, flow)
 
 	var wg sync.WaitGroup
@@ -246,12 +276,19 @@ func (s *Server) runUDPFlow(flow *udpFlow, target string, id stack.TransportEndp
 	// local (TAP client) -> remote (Hysteria)
 	go func() {
 		defer wg.Done()
-		buffer := make([]byte, 65535)
+		buffer := make([]byte, udpReadBufferSize)
 		for {
 			n, readErr := flow.conn.Read(buffer)
 			if readErr != nil {
 				errCh <- readErr
 				return
+			}
+			if n >= maxUDPPayloadSize {
+				// Too large to fit a Hysteria UDP message even before the
+				// address header/varint overhead. Drop it here; packets closer
+				// to the exact limit are dropped by the protocol routines when
+				// serialization into their 4096-byte buffer fails.
+				continue
 			}
 			touch()
 			if sendErr := hyConn.Send(buffer[:n], target); sendErr != nil {

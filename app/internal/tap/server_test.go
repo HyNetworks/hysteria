@@ -409,6 +409,18 @@ func buildICMPEchoFrame(srcIP, dstIP netip.Addr, ident, seq uint16, payload []by
 	return buildEthernetFrame(testGatewayMAC, testClientMAC, header.IPv4ProtocolNumber, packet)
 }
 
+func TestUDPSessionLimiter(t *testing.T) {
+	limiter := newUDPSessionLimiter(2)
+	require.True(t, limiter.TryAcquire())
+	require.True(t, limiter.TryAcquire())
+	require.False(t, limiter.TryAcquire())
+	limiter.Release()
+	require.True(t, limiter.TryAcquire())
+	limiter.Release()
+	limiter.Release()
+	require.True(t, limiter.TryAcquire())
+}
+
 func TestForwardTargetGuards(t *testing.T) {
 	server := &Server{GatewayIPv4: testGatewayIP, PrefixLength: 24}
 	server.subnet = netip.MustParsePrefix("10.0.2.0/24")

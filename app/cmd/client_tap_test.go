@@ -27,6 +27,7 @@ func TestNewTAPServerDefaults(t *testing.T) {
 	assert.Equal(t, "hytap0", server.IfName)
 	assert.Equal(t, uint32(tap.DefaultMTU), server.MTU)
 	assert.Equal(t, tap.DefaultTimeout, server.Timeout)
+	assert.Equal(t, tap.DefaultMaxUDPSessions, server.MaxUDPSessions)
 	assert.Equal(t, "10.0.2.1", server.GatewayIPv4.String())
 	assert.Equal(t, 24, server.PrefixLength)
 	assert.Equal(t, tap.DefaultGatewayMAC, server.GatewayMAC)
@@ -36,6 +37,7 @@ func TestNewTAPServerPreservesExplicitValues(t *testing.T) {
 	c := validTapConfig()
 	c.MTU = 1400
 	c.Timeout = 2 * time.Minute
+	c.MaxUDPSessions = 2048
 	c.Gateway.MAC = "02:aa:bb:cc:dd:ee"
 	c.TCPForwarding = []tcpForwardingEntry{
 		{Listen: "10.0.2.1:8080", Remote: "198.51.100.10:80"},
@@ -47,6 +49,7 @@ func TestNewTAPServerPreservesExplicitValues(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint32(1400), server.MTU)
 	assert.Equal(t, 2*time.Minute, server.Timeout)
+	assert.Equal(t, 2048, server.MaxUDPSessions)
 	assert.Equal(t, [6]byte{0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee}, server.GatewayMAC)
 	require.Len(t, server.TCPForwarding, 1)
 	assert.Equal(t, "10.0.2.1:8080", server.TCPForwarding[0].Listen.String())
@@ -113,6 +116,12 @@ func TestNewTAPServerValidation(t *testing.T) {
 			goos:   "linux",
 			mutate: func(c *tapConfig) { c.Timeout = -time.Second },
 			field:  "tap.timeout",
+		},
+		{
+			name:   "negative max udp sessions",
+			goos:   "linux",
+			mutate: func(c *tapConfig) { c.MaxUDPSessions = -1 },
+			field:  "tap.maxUDPSessions",
 		},
 		{
 			name:   "empty gateway",

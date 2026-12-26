@@ -124,6 +124,7 @@ tap:
   name: "hytap0"
   mtu: 1400
   timeout: 2m
+  maxUDPSessions: 2048
   gateway:
     ipv4: 10.0.2.1
     prefixLength: 24
