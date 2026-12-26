@@ -452,6 +452,9 @@ func (c *clientConfig) validateMimic() error {
 	if !c.Mimic.Enabled {
 		return nil
 	}
+	// "client" gets here before Config() has expanded a share URI in Server,
+	// and Mimic needs the host and port.
+	c.parseURI()
 	// Mimic matches traffic by a single ip:port. Port hopping moves the server
 	// port over a range, which would need one filter per port.
 	_, port, _ := parseServerAddrString(c.Server)
