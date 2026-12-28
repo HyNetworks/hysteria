@@ -47,6 +47,7 @@ quic:
   maxConnReceiveWindow: 1145144
   maxIdleTimeout: 10s
   keepAlivePeriod: 4s
+  initialPacketSize: 1350
   disablePathMTUDiscovery: true
   disableChromeParrot: true
   sockopts:

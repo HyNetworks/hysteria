@@ -62,6 +62,7 @@ quic:
   maxConnReceiveWindow: 77884
   maxIdleTimeout: 999s
   maxIncomingStreams: 256
+  initialPacketSize: 1350
   disablePathMTUDiscovery: true
   disableStatelessReset: true
 
