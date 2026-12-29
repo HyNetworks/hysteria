@@ -452,6 +452,9 @@ func (c *clientConfig) validateMimic() error {
 	if !c.Mimic.Enabled {
 		return nil
 	}
+	// "client" gets here before Config() has expanded a share URI in Server,
+	// and Mimic needs the host and port.
+	c.parseURI()
 	// Mimic matches traffic by a single ip:port. Port hopping moves the server
 	// port over a range, which would need one filter per port.
 	_, port, _ := parseServerAddrString(c.Server)
@@ -585,6 +588,11 @@ func (c *clientConfig) parseURI() bool {
 		return false
 	}
 	if u.Scheme != "hysteria2" && u.Scheme != "hy2" {
+		return false
+	}
+	if u.Opaque != "" {
+		// No "//" after the scheme: this is a plain host:port whose host happens
+		// to be named "hysteria2" or "hy2", not a URI.
 		return false
 	}
 	if u.User != nil {
@@ -848,9 +856,6 @@ func runClient(v *viper.Viper) {
 		logger.Fatal("failed to parse client config", zap.Error(err))
 	}
 
-	if err := config.validateMimic(); err != nil {
-		logger.Fatal("failed to load client config", zap.Error(err))
-	}
 	mimicInst := config.startMimic()
 	defer mimicInst.Close()
 

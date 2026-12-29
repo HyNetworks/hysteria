@@ -230,6 +230,12 @@ func TestClientConfigURI(t *testing.T) {
 			uriOK:  false,
 			config: nil,
 		},
+		{
+			// A host:port, not a URI
+			uri:    "hysteria2:4443",
+			uriOK:  false,
+			config: nil,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.uri, func(t *testing.T) {
@@ -323,6 +329,43 @@ func TestClientConfigIPv6URIDefaultPort(t *testing.T) {
 	}
 	assert.Equal(t, &net.UDPAddr{IP: net.ParseIP("2001:db8::1"), Port: 443}, hyConfig.ServerAddr)
 	assert.Equal(t, "2001:db8::1", hyConfig.TLSConfig.ServerName)
+}
+
+// TestClientConfigMimicURI checks that Mimic gets the host and port of a share
+// URI, whether or not Config() has already expanded it: "client" sets up Mimic
+// before calling Config(), "ping" and "speedtest" after.
+func TestClientConfigMimicURI(t *testing.T) {
+	tests := []struct {
+		uri, server string
+	}{
+		{"hysteria2://pw@127.0.0.1:8443/", "127.0.0.1:8443"},
+		// Must survive being parsed again, despite looking like a URI scheme
+		{"hysteria2://pw@hysteria2:8443/", "hysteria2:8443"},
+		{"hy2://pw@hy2:8443/", "hy2:8443"},
+	}
+	for _, test := range tests {
+		t.Run(test.uri, func(t *testing.T) {
+			c := &clientConfig{Server: test.uri, Mimic: mimicConfig{Enabled: true}}
+			for i := 0; i < 2; i++ {
+				assert.NoError(t, c.validateMimic())
+				assert.Equal(t, test.server, c.Server)
+				assert.Equal(t, "pw", c.Auth)
+			}
+		})
+	}
+
+	t.Run("resolves to the server address", func(t *testing.T) {
+		c := &clientConfig{Server: "hysteria2://pw@127.0.0.1:8443/", Mimic: mimicConfig{Enabled: true}}
+		assert.NoError(t, c.validateMimic())
+		addrs, err := c.mimicServerAddrs()
+		assert.NoError(t, err)
+		assert.Equal(t, []*net.UDPAddr{{IP: net.ParseIP("127.0.0.1"), Port: 8443}}, addrs)
+	})
+
+	t.Run("rejects port hopping", func(t *testing.T) {
+		c := &clientConfig{Server: "hy2://pw@127.0.0.1:8443,9000-9010/", Mimic: mimicConfig{Enabled: true}}
+		assert.ErrorContains(t, c.validateMimic(), "port hopping")
+	})
 }
 
 func TestParseAddrPorts(t *testing.T) {
