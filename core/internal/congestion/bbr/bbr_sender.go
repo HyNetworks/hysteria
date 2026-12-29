@@ -190,6 +190,10 @@ type bbrSender struct {
 	// Number of total bytes lost in the current round.
 	bytesLostInRound congestion.ByteCount
 
+	// ACK-only packets sent, other packets sent, and the size of those others, in
+	// the current and the previous round.
+	acksSent, packetsSent, bytesSent [2]congestion.ByteCount
+
 	// The filter that tracks the maximum bandwidth over the multiple recent
 	// round-trips.
 	maxBandwidth *WindowedFilter[Bandwidth, roundTripCount]
@@ -457,6 +461,13 @@ func (b *bbrSender) OnPacketSent(
 		b.exitingQuiescence = true
 	}
 
+	if isRetransmittable {
+		b.packetsSent[0]++
+		b.bytesSent[0] += bytes
+	} else {
+		b.acksSent[0]++
+	}
+
 	b.sampler.OnPacketSent(sentTime, packetNumber, bytes, bytesInFlight, isRetransmittable)
 }
 
@@ -634,6 +645,9 @@ func (b *bbrSender) OnCongestionEventEx(priorInFlight congestion.ByteCount, even
 	if isRoundStart {
 		b.numLossEventsInRound = 0
 		b.bytesLostInRound = 0
+		b.acksSent = [2]congestion.ByteCount{0, b.acksSent[0]}
+		b.packetsSent = [2]congestion.ByteCount{0, b.packetsSent[0]}
+		b.bytesSent = [2]congestion.ByteCount{0, b.bytesSent[0]}
 	}
 }
 
@@ -822,8 +836,19 @@ func (b *bbrSender) checkIfFullBandwidthReached(lastPacketSendState *sendTimeSta
 	}
 }
 
+// onlyAcking reports whether the peer is the one sending: over the last two
+// rounds this side sent mostly ACKs, plus the PINGs and window updates that go
+// with them. That steady trickle fills its own tiny BDP, but it says nothing
+// about the path, so it must not end STARTUP.
+func (b *bbrSender) onlyAcking() bool {
+	packets := b.packetsSent[0] + b.packetsSent[1]
+	return b.acksSent[0]+b.acksSent[1] > packets &&
+		b.bytesSent[0]+b.bytesSent[1] < packets*b.maxDatagramSize/2
+}
+
 func (b *bbrSender) maybeAppLimited(bytesInFlight congestion.ByteCount) {
-	if bytesInFlight < b.getTargetCongestionWindow(1) {
+	if bytesInFlight < b.getTargetCongestionWindow(1) ||
+		(!b.isAtFullBandwidth && bytesInFlight < b.congestionWindow && b.onlyAcking()) {
 		b.sampler.OnAppLimited()
 	}
 }
