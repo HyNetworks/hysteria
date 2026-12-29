@@ -3,7 +3,7 @@ module github.com/apernet/hysteria/core/v2
 go 1.26.0
 
 require (
-	github.com/apernet/quic-go v0.67.1-0.20261224231705-6f76cf5b5d74
+	github.com/apernet/quic-go v0.67.1-0.20261229013026-da3c4c8ccae4
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/goleak v1.3.0
 	golang.org/x/exp v0.0.0-20250711185948-6ae5c78190dc

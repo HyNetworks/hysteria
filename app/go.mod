@@ -32,7 +32,7 @@ require (
 
 require (
 	github.com/andybalholm/brotli v1.1.0 // indirect
-	github.com/apernet/quic-go v0.67.1-0.20261224231705-6f76cf5b5d74 // indirect
+	github.com/apernet/quic-go v0.67.1-0.20261229013026-da3c4c8ccae4 // indirect
 	github.com/caddyserver/zerossl v0.1.5 // indirect
 	github.com/database64128/netx-go v0.1.1 // indirect
 	github.com/database64128/tfo-go/v2 v2.3.3 // indirect
