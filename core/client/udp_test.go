@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apernet/quic-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"go.uber.org/goleak"
@@ -119,4 +120,22 @@ func TestUDPSessionManager(t *testing.T) {
 	time.Sleep(1 * time.Second)
 	assert.Zero(t, sm.Count(), "session count should be 0")
 	goleak.VerifyNone(t)
+}
+
+func TestUDPConnSendSequentialPacketID(t *testing.T) {
+	var pktIDs []uint16
+	conn := &udpConn{
+		PacketID: 65534,
+		SendFunc: func(_ []byte, msg *protocol.UDPMessage) error {
+			if msg.FragCount == 1 {
+				return &quic.DatagramTooLargeError{MaxDatagramPayloadSize: int64(msg.Size() - 1)}
+			}
+			pktIDs = append(pktIDs, msg.PacketID)
+			return nil
+		},
+	}
+	for i := 0; i < 3; i++ {
+		assert.NoError(t, conn.Send([]byte("hello friend"), "random.site.com:9000"))
+	}
+	assert.Equal(t, []uint16{65535, 65535, 0, 0, 1, 1}, pktIDs)
 }

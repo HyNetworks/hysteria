@@ -374,3 +374,72 @@ func TestFragUDPMessage_FragmentCountLimit(t *testing.T) {
 		}
 	})
 }
+
+// testFragments returns the two fragments of a message with the given packet ID.
+func testFragments(t *testing.T, pktID uint16, data string) (first, second *protocol.UDPMessage) {
+	m := &protocol.UDPMessage{
+		SessionID: 123,
+		PacketID:  pktID,
+		FragCount: 1,
+		Addr:      "test:123",
+		Data:      []byte(data),
+	}
+	frags := FragUDPMessage(m, m.HeaderSize()+(len(data)+1)/2)
+	if len(frags) != 2 {
+		t.Fatalf("got %d fragments, want 2", len(frags))
+	}
+	return &frags[0], &frags[1]
+}
+
+func assertFeed(t *testing.T, d *Defragger, m *protocol.UDPMessage, want string) {
+	t.Helper()
+	got := ""
+	if dm := d.Feed(m); dm != nil {
+		got = string(dm.Data)
+	}
+	if got != want {
+		t.Errorf("Feed() = %q, want %q", got, want)
+	}
+}
+
+func TestDefragger_InterleavedMessages(t *testing.T) {
+	d := &Defragger{}
+	a1, a2 := testFragments(t, 1, "message a")
+	b1, b2 := testFragments(t, 2, "message b")
+	c1, c2 := testFragments(t, 3, "message c")
+
+	assertFeed(t, d, a1, "")
+	assertFeed(t, d, b2, "")
+	assertFeed(t, d, a2, "message a")
+	assertFeed(t, d, c1, "")
+	assertFeed(t, d, b1, "message b")
+	assertFeed(t, d, c2, "message c")
+}
+
+func TestDefragger_DiscardsOldIncompleteMessages(t *testing.T) {
+	d := &Defragger{}
+	a1, a2 := testFragments(t, 1, "message a")
+	b1, b2 := testFragments(t, 2, "message b")
+
+	assertFeed(t, d, a1, "")
+	assertFeed(t, d, b1, "")
+	// Push out a but not b. It must not matter that these are all complete.
+	for i := 0; i < maxPartialMessages-1; i++ {
+		first, second := testFragments(t, uint16(100+i), "newer")
+		assertFeed(t, d, first, "")
+		assertFeed(t, d, second, "newer")
+	}
+	assertFeed(t, d, b2, "message b")
+	assertFeed(t, d, a2, "")
+}
+
+func TestDefragger_PacketIDReuse(t *testing.T) {
+	d := &Defragger{}
+	// The second fragment of the old message is lost
+	old1, _ := testFragments(t, 1, "old message")
+	new1, new2 := testFragments(t, 1, "new message")
+
+	assertFeed(t, d, old1, "")
+	assertFeed(t, d, new1, "")
+	assertFeed(t, d, new2, "new message")
+}

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apernet/quic-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"go.uber.org/goleak"
@@ -258,4 +259,39 @@ func TestUDPSessionManagerHookHold(t *testing.T) {
 	close(msgCh)
 	time.Sleep(1 * time.Second)
 	goleak.VerifyNone(t)
+}
+
+func TestUDPSessionEntrySequentialPacketID(t *testing.T) {
+	io := newMockUDPIO(t)
+	conn := newMockUDPConn(t)
+	reads := 0
+	conn.EXPECT().ReadFrom(mock.Anything).RunAndReturn(func(b []byte) (int, string, error) {
+		reads++
+		if reads%2 == 0 {
+			return copy(b, "hi"), "address1.com:9000", nil // not fragmented
+		}
+		return copy(b, "hello friend"), "address1.com:9000", nil
+	}).Times(5)
+	conn.EXPECT().ReadFrom(mock.Anything).Return(0, "", errors.New("closed")).Once()
+	conn.EXPECT().Close().Return(nil).Once()
+
+	var pktIDs []uint16
+	io.EXPECT().SendMessage(mock.Anything, mock.Anything).RunAndReturn(func(_ []byte, msg *protocol.UDPMessage) error {
+		if string(msg.Data) == "hi" {
+			return nil
+		}
+		if msg.FragCount == 1 {
+			return &quic.DatagramTooLargeError{MaxDatagramPayloadSize: int64(msg.Size() - 1)}
+		}
+		pktIDs = append(pktIDs, msg.PacketID)
+		return nil
+	})
+
+	entry := newUDPSessionEntry(1234, io, nil, func(error) {})
+	entry.conn = conn
+	entry.receiveLoop()
+
+	assert.Len(t, pktIDs, 6)
+	first := pktIDs[0]
+	assert.Equal(t, []uint16{first, first, first + 1, first + 1, first + 2, first + 2}, pktIDs)
 }
