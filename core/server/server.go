@@ -90,49 +90,51 @@ func NewServer(config *Config) (Server, error) {
 		}
 		return nil, err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	return &serverImpl{
+		ctx:      ctx,
+		cancel:   cancel,
 		config:   config,
 		tr:       tr,
 		listener: listener,
-		conns:    make(map[*quic.Conn]struct{}),
 	}, nil
 }
 
 type serverImpl struct {
+	ctx    context.Context // canceled by Close
+	cancel context.CancelFunc
+	wg     sync.WaitGroup // Serve, plus one per live connection
+
 	config   *Config
 	tr       *quic.Transport
 	listener *quic.Listener
-
-	connMutex sync.Mutex
-	conns     map[*quic.Conn]struct{}
 }
 
 func (s *serverImpl) Serve() error {
+	s.wg.Add(1)
+	defer s.wg.Done()
 	for {
 		conn, err := s.listener.Accept(context.Background())
 		if err != nil {
 			return err
 		}
-		s.connMutex.Lock()
-		s.conns[conn] = struct{}{}
-		s.connMutex.Unlock()
 		go s.handleClient(conn)
+		s.wg.Go(func() {
+			select {
+			case <-s.ctx.Done():
+				_ = conn.CloseWithError(closeErrCodeOK, "")
+			case <-conn.Context().Done():
+			}
+		})
 	}
 }
 
 func (s *serverImpl) Close() error {
 	err := s.listener.Close()
-	s.connMutex.Lock()
-	conns := make([]*quic.Conn, 0, len(s.conns))
-	for conn := range s.conns {
-		conns = append(conns, conn)
-	}
-	s.connMutex.Unlock()
-	// Notify connected clients before tearing down the transport, otherwise
-	// they only notice the shutdown after the QUIC idle timeout.
-	for _, conn := range conns {
-		_ = conn.CloseWithError(closeErrCodeOK, "server shutting down")
-	}
+	// Closing the transport drops connections silently, so send the clients
+	// a CONNECTION_CLOSE first.
+	s.cancel()
+	s.wg.Wait()
 	err = errors.Join(err, s.tr.Close(), s.config.Conn.Close())
 	if s.config.Cleanup != nil {
 		err = errors.Join(err, s.config.Cleanup.Close())
@@ -141,11 +143,6 @@ func (s *serverImpl) Close() error {
 }
 
 func (s *serverImpl) handleClient(conn *quic.Conn) {
-	defer func() {
-		s.connMutex.Lock()
-		delete(s.conns, conn)
-		s.connMutex.Unlock()
-	}()
 	handler := newH3sHandler(s.config, conn)
 	h3s := http3.Server{
 		Handler:          handler,
