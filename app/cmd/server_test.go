@@ -95,6 +95,7 @@ func TestServerConfig(t *testing.T) {
 			MaxConnectionReceiveWindow:  77884,
 			MaxIdleTimeout:              999 * time.Second,
 			MaxIncomingStreams:          256,
+			InitialPacketSize:           1350,
 			DisablePathMTUDiscovery:     true,
 			DisableStatelessReset:       true,
 		},
@@ -237,6 +238,17 @@ func TestServerConfig(t *testing.T) {
 			ForceHTTPS:  true,
 		},
 	})
+}
+
+func TestServerFillQUICConfig(t *testing.T) {
+	hyConfig := &server.Config{}
+	err := (&serverConfig{
+		QUIC: serverConfigQUIC{
+			InitialPacketSize: 1200,
+		},
+	}).fillQUICConfig(hyConfig)
+	assert.NoError(t, err)
+	assert.Equal(t, uint16(1200), hyConfig.QUICConfig.InitialPacketSize)
 }
 
 func TestServerFillCongestionConfig(t *testing.T) {

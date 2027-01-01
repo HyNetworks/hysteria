@@ -174,6 +174,7 @@ type serverConfigQUIC struct {
 	MaxConnectionReceiveWindow  uint64        `mapstructure:"maxConnReceiveWindow"`
 	MaxIdleTimeout              time.Duration `mapstructure:"maxIdleTimeout"`
 	MaxIncomingStreams          int64         `mapstructure:"maxIncomingStreams"`
+	InitialPacketSize           uint16        `mapstructure:"initialPacketSize"`
 	DisablePathMTUDiscovery     bool          `mapstructure:"disablePathMTUDiscovery"`
 	DisableStatelessReset       bool          `mapstructure:"disableStatelessReset"`
 }
@@ -1211,6 +1212,7 @@ func (c *serverConfig) fillQUICConfig(hyConfig *server.Config) error {
 		MaxConnectionReceiveWindow:     c.QUIC.MaxConnectionReceiveWindow,
 		MaxIdleTimeout:                 c.QUIC.MaxIdleTimeout,
 		MaxIncomingStreams:             c.QUIC.MaxIncomingStreams,
+		InitialPacketSize:              c.QUIC.InitialPacketSize,
 		DisablePathMTUDiscovery:        c.QUIC.DisablePathMTUDiscovery,
 		DisableStatelessReset:          c.QUIC.DisableStatelessReset,
 		// See the client side: Mimic and GSO are mutually exclusive.

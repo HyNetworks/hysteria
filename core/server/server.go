@@ -58,6 +58,7 @@ func NewServer(config *Config) (Server, error) {
 		MaxConnectionReceiveWindow:     config.QUICConfig.MaxConnectionReceiveWindow,
 		MaxIdleTimeout:                 config.QUICConfig.MaxIdleTimeout,
 		MaxIncomingStreams:             config.QUICConfig.MaxIncomingStreams,
+		InitialPacketSize:              config.QUICConfig.InitialPacketSize,
 		DisablePathMTUDiscovery:        config.QUICConfig.DisablePathMTUDiscovery,
 		EnableDatagrams:                true,
 		MaxDatagramFrameSize:           protocol.MaxDatagramFrameSize,

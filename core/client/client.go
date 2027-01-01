@@ -87,6 +87,7 @@ func (c *clientImpl) connect() (*HandshakeInfo, error) {
 		MaxConnectionReceiveWindow:     c.config.QUICConfig.MaxConnectionReceiveWindow,
 		MaxIdleTimeout:                 c.config.QUICConfig.MaxIdleTimeout,
 		KeepAlivePeriod:                c.config.QUICConfig.KeepAlivePeriod,
+		InitialPacketSize:              c.config.QUICConfig.InitialPacketSize,
 		DisablePathMTUDiscovery:        c.config.QUICConfig.DisablePathMTUDiscovery,
 		EnableDatagrams:                true,
 		MaxDatagramFrameSize:           protocol.MaxDatagramFrameSize,

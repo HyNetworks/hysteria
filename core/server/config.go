@@ -22,6 +22,8 @@ const (
 	defaultMaxIdleTimeout      = 30 * time.Second
 	defaultMaxIncomingStreams  = 1024
 	defaultUDPIdleTimeout      = 60 * time.Second
+	minInitialPacketSize       = 1200
+	maxInitialPacketSize       = 1452
 )
 
 type Config struct {
@@ -79,6 +81,10 @@ func (c *Config) fill() error {
 	} else if c.QUICConfig.MaxIncomingStreams < 8 {
 		return errors.ConfigError{Field: "QUICConfig.MaxIncomingStreams", Reason: "must be at least 8"}
 	}
+	if c.QUICConfig.InitialPacketSize != 0 &&
+		(c.QUICConfig.InitialPacketSize < minInitialPacketSize || c.QUICConfig.InitialPacketSize > maxInitialPacketSize) {
+		return errors.ConfigError{Field: "QUICConfig.InitialPacketSize", Reason: "must be between 1200 and 1452"}
+	}
 	c.QUICConfig.DisablePathMTUDiscovery = c.QUICConfig.DisablePathMTUDiscovery || pmtud.DisablePathMTUDiscovery
 	var err error
 	c.CongestionConfig.Type, err = congestion.NormalizeType(c.CongestionConfig.Type)
@@ -131,7 +137,8 @@ type QUICConfig struct {
 	MaxConnectionReceiveWindow     uint64
 	MaxIdleTimeout                 time.Duration
 	MaxIncomingStreams             int64
-	DisablePathMTUDiscovery        bool // The server may still override this to true on unsupported platforms.
+	InitialPacketSize              uint16 // 0 = default (1280 with EMSGSIZE fallback); explicit 1200..1452.
+	DisablePathMTUDiscovery        bool   // The server may still override this to true on unsupported platforms.
 	DisableGSO                     bool
 	DisableStatelessReset          bool
 }
