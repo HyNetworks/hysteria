@@ -349,3 +349,17 @@ func Test_domainMatcher_Match(t *testing.T) {
 		})
 	}
 }
+
+func Test_compileDomainMatcher_punycodePattern(t *testing.T) {
+	host := HostInfo{Name: "www.xn--mxtq1m.xn--fiqs8s"}
+	if !compileDomainMatcher("www.xn--mxtq1m.xn--fiqs8s").Match(host) {
+		t.Error("exact punycode pattern should match")
+	}
+	if !compileDomainMatcher("*.xn--mxtq1m.xn--fiqs8s").Match(host) {
+		t.Error("wildcard punycode pattern should match")
+	}
+	m, _ := compileSuffixMatcher("xn--mxtq1m.xn--fiqs8s")
+	if !m.Match(host) {
+		t.Error("suffix punycode pattern should match")
+	}
+}

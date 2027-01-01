@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/apernet/hysteria/extras/v2/outbounds/acl/v2geo"
+	"golang.org/x/net/idna"
 )
 
 type Protocol int
@@ -163,6 +164,7 @@ func compileHostMatcher(addr string, geoLoader GeoLoader) (hostMatcher, string) 
 // compileDomainMatcher compiles an exact or wildcard domain pattern.
 // The pattern must already be normalized.
 func compileDomainMatcher(pattern string) hostMatcher {
+	pattern = patternToUnicode(pattern)
 	if strings.Contains(pattern, "*") {
 		return &domainMatcher{
 			Pattern: pattern,
@@ -182,9 +184,16 @@ func compileSuffixMatcher(suffix string) (hostMatcher, string) {
 		return nil, "empty domain suffix"
 	}
 	return &domainMatcher{
-		Pattern: suffix,
+		Pattern: patternToUnicode(suffix),
 		Mode:    domainMatchSuffix,
 	}, ""
+}
+
+func patternToUnicode(pattern string) string {
+	if u, err := idna.ToUnicode(pattern); err == nil {
+		return u
+	}
+	return pattern
 }
 
 // compileGeoIPMatcher compiles a GeoIP country code.
