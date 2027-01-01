@@ -21,6 +21,10 @@ type dohResolver struct {
 func NewDoHResolver(addr string, timeout time.Duration, sni string, insecure bool, next PluggableOutbound) PluggableOutbound {
 	// User may provide just the IP address or full URL
 	if !strings.HasPrefix(addr, "https://") {
+		if strings.Contains(addr, ":") && net.ParseIP(addr) != nil {
+			// Bare IPv6 address, needs brackets in a URL
+			addr = "[" + addr + "]"
+		}
 		addr = fmt.Sprintf("https://%s/dns-query", addr)
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
