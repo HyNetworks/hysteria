@@ -90,7 +90,10 @@ func NewServer(config *Config) (Server, error) {
 		}
 		return nil, err
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	return &serverImpl{
+		ctx:      ctx,
+		cancel:   cancel,
 		config:   config,
 		tr:       tr,
 		listener: listener,
@@ -98,23 +101,41 @@ func NewServer(config *Config) (Server, error) {
 }
 
 type serverImpl struct {
+	ctx    context.Context // canceled by Close
+	cancel context.CancelFunc
+	wg     sync.WaitGroup // Serve, plus one per live connection
+
 	config   *Config
 	tr       *quic.Transport
 	listener *quic.Listener
 }
 
 func (s *serverImpl) Serve() error {
+	s.wg.Add(1)
+	defer s.wg.Done()
 	for {
 		conn, err := s.listener.Accept(context.Background())
 		if err != nil {
 			return err
 		}
 		go s.handleClient(conn)
+		s.wg.Go(func() {
+			select {
+			case <-s.ctx.Done():
+				_ = conn.CloseWithError(closeErrCodeOK, "")
+			case <-conn.Context().Done():
+			}
+		})
 	}
 }
 
 func (s *serverImpl) Close() error {
-	err := errors.Join(s.listener.Close(), s.tr.Close(), s.config.Conn.Close())
+	err := s.listener.Close()
+	// Closing the transport drops connections silently, so send the clients
+	// a CONNECTION_CLOSE first.
+	s.cancel()
+	s.wg.Wait()
+	err = errors.Join(err, s.tr.Close(), s.config.Conn.Close())
 	if s.config.Cleanup != nil {
 		err = errors.Join(err, s.config.Cleanup.Close())
 	}
