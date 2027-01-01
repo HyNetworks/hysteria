@@ -40,6 +40,9 @@ type directOutbound struct {
 	DialFunc4 func(network, address string) (net.Conn, error)
 	DialFunc6 func(network, address string) (net.Conn, error)
 
+	// Set only when fast open is enabled, for dual-stack dials.
+	foDialer4, foDialer6 *fastOpenDialer
+
 	// DeviceName & BindIPs are for UDP connections. They don't use dialers, so we
 	// need to bind them when creating the connection.
 	DeviceName string
@@ -132,15 +135,20 @@ func NewDirectOutboundWithOptions(opts DirectOutboundOptions) (PluggableOutbound
 
 	dialFunc4 := dialer4.Dial
 	dialFunc6 := dialer6.Dial
+	var foDialer4, foDialer6 *fastOpenDialer
 	if opts.FastOpen {
-		dialFunc4 = newFastOpenDialer(dialer4).Dial
-		dialFunc6 = newFastOpenDialer(dialer6).Dial
+		foDialer4 = newFastOpenDialer(dialer4)
+		foDialer6 = newFastOpenDialer(dialer6)
+		dialFunc4 = foDialer4.Dial
+		dialFunc6 = foDialer6.Dial
 	}
 
 	return &directOutbound{
 		Mode:       opts.Mode,
 		DialFunc4:  dialFunc4,
 		DialFunc6:  dialFunc6,
+		foDialer4:  foDialer4,
+		foDialer6:  foDialer6,
 		DeviceName: opts.DeviceName,
 		BindIP4:    opts.BindIP4,
 		BindIP6:    opts.BindIP6,
@@ -250,10 +258,14 @@ func (d *directOutbound) TCP(reqAddr *AddrEx) (net.Conn, error) {
 
 func (d *directOutbound) dialTCP(ip net.IP, port uint16) (net.Conn, error) {
 	if ip.To4() != nil {
-		return d.DialFunc4("tcp4", net.JoinHostPort(ip.String(), strconv.Itoa(int(port))))
+		return d.DialFunc4("tcp4", joinIPPort(ip, port))
 	} else {
-		return d.DialFunc6("tcp6", net.JoinHostPort(ip.String(), strconv.Itoa(int(port))))
+		return d.DialFunc6("tcp6", joinIPPort(ip, port))
 	}
+}
+
+func joinIPPort(ip net.IP, port uint16) string {
+	return net.JoinHostPort(ip.String(), strconv.Itoa(int(port)))
 }
 
 type dialResult struct {
@@ -265,6 +277,15 @@ type dialResult struct {
 // It returns the first successful connection and drops the other one.
 // If both connections fail, it returns the last error.
 func (d *directOutbound) dualStackDialTCP(ipv4, ipv6 net.IP, port uint16) (net.Conn, error) {
+	if d.foDialer4 != nil {
+		// Fast open defers the dial to the first write, so both dials below
+		// would "succeed" at once and the race would pick one at random.
+		// Try IPv4 then IPv6 on that write instead.
+		return newFastOpenConn(
+			d.foDialer4.target("tcp4", joinIPPort(ipv4, port)),
+			d.foDialer6.target("tcp6", joinIPPort(ipv6, port)),
+		), nil
+	}
 	ch := make(chan dialResult, 2)
 	go func() {
 		conn, err := d.dialTCP(ipv4, port)
