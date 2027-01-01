@@ -128,6 +128,7 @@ type clientConfigTransportUDP struct {
 	HopInterval    time.Duration `mapstructure:"hopInterval"`
 	MinHopInterval time.Duration `mapstructure:"minHopInterval"`
 	MaxHopInterval time.Duration `mapstructure:"maxHopInterval"`
+	HopOnTimeout   bool          `mapstructure:"hopOnTimeout"`
 }
 
 type clientConfigTransport struct {
@@ -282,7 +283,14 @@ func (c *clientConfig) fillConnFactory(hyConfig *client.Config) error {
 	var openInner func() (net.PacketConn, error)
 	switch strings.ToLower(c.Transport.Type) {
 	case "", "udp":
-		if hyConfig.ServerAddr.Network() == "udphop" {
+		if c.Transport.UDP.HopOnTimeout {
+			network := udpNetworkFromAddr(hyConfig.ServerAddr)
+			openInner = func() (net.PacketConn, error) {
+				return udphop.NewTimeoutPacketConn(hyConfig.ServerAddr, func() (net.PacketConn, error) {
+					return so.ListenUDPAddrNetwork(network, nil)
+				})
+			}
+		} else if hyConfig.ServerAddr.Network() == "udphop" {
 			hopAddr := hyConfig.ServerAddr.(*udphop.UDPHopAddr)
 			network := udpNetworkFromAddr(hopAddr)
 			openInner = func() (net.PacketConn, error) {
@@ -361,6 +369,9 @@ func (c *clientConfig) wrapObfs(conn net.PacketConn) (net.PacketConn, error) {
 }
 
 func (c clientConfigTransportUDP) hopIntervalConfig() (udphop.HopIntervalConfig, error) {
+	if c.HopOnTimeout && (c.HopInterval != 0 || c.MinHopInterval != 0 || c.MaxHopInterval != 0) {
+		return udphop.HopIntervalConfig{}, errors.New("hopOnTimeout cannot be used together with a hop interval")
+	}
 	if c.HopInterval != 0 && (c.MinHopInterval != 0 || c.MaxHopInterval != 0) {
 		return udphop.HopIntervalConfig{}, errors.New("hopInterval cannot be used together with minHopInterval or maxHopInterval")
 	}

@@ -21,6 +21,7 @@ transport:
     hopInterval: 30s
     minHopInterval: 10s
     maxHopInterval: 50s
+    hopOnTimeout: true
 
 obfs:
   type: salamander
